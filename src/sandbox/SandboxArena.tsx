@@ -1344,9 +1344,15 @@ export const SandboxArena: React.FC = () => {
               Faltas <strong className="text-amber-300">{match.stats.homeFouls}×{match.stats.awayFouls}</strong>
             </span>
             <span>
+              Escant. <strong className="text-emerald-300">{match.stats.homeCorners}×{match.stats.awayCorners}</strong>
+            </span>
+            <span>
+              Lat. <strong className="text-cyan-300">{match.stats.homeThrowIns}×{match.stats.awayThrowIns}</strong>
+            </span>
+            <span>
               Imped. <strong className="text-sky-300">{match.stats.homeOffsides}×{match.stats.awayOffsides}</strong>
             </span>
-            <span className="hidden md:inline text-[#6A8678]">
+            <span className="hidden xl:inline text-[#6A8678]">
               · Arraste p/ seta contextual · Clique p/ voz/texto · Use <strong>Mic</strong> p/ Auxiliar Técnico
             </span>
           </div>

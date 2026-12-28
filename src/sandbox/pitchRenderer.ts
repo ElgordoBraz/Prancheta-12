@@ -773,19 +773,19 @@ export function renderPitch(
   const ballC = pitchToCanvas(state.ball.pos, t);
   const ballZ = Math.max(0, state.ball.z ?? 0);
   const baseBallR = Math.max(3.8, Math.min(5.8, BALL_RADIUS * t.unitScale * 0.95));
-  const heightScale = 1 + Math.min(0.65, ballZ / 5.2);
+  const heightScale = 1 + Math.min(0.85, ballZ / 4.2);
   const ballR = baseBallR * heightScale;
-  const liftPx = ballZ * t.unitScale * 0.42;
+  const liftPx = ballZ * t.unitScale * 0.55;
   const drawBallX = ballC.x;
   const drawBallY = ballC.y - liftPx;
 
   ctx.save();
   // Sombra projetada no gramado (desloca e suaviza conforme a bola sobe)
-  const shadowOffsetX = 1.0 + ballZ * 1.65;
-  const shadowOffsetY = 1.4 + ballZ * 2.15;
-  const shadowAlpha = Math.max(0.16, 0.48 - ballZ * 0.05);
-  const shadowRx = baseBallR * Math.max(0.62, 1 - ballZ * 0.045);
-  const shadowRy = shadowRx * (ballZ > 0.35 ? 0.72 : 1);
+  const shadowOffsetX = 1.2 + ballZ * 2.1;
+  const shadowOffsetY = 1.6 + ballZ * 2.6;
+  const shadowAlpha = Math.max(0.24, 0.55 - ballZ * 0.045);
+  const shadowRx = baseBallR * Math.max(0.64, 1 - ballZ * 0.04);
+  const shadowRy = shadowRx * (ballZ > 0.35 ? 0.68 : 1);
   ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha.toFixed(2)})`;
   ctx.beginPath();
   ctx.ellipse(

@@ -2109,13 +2109,13 @@ export function stepSandboxMatch(
       if (tackler) {
         const foulProb =
           tackler.role === 'GK'
-            ? 0.02
+            ? 0.03
             : clamp(
-                0.06 +
-                  (tackler.attributes.aggression / 100) * 0.18 -
-                  (tackler.attributes.defending / 100) * 0.11,
-                0.03,
-                0.28
+                0.11 +
+                  (tackler.attributes.aggression / 100) * 0.22 -
+                  (tackler.attributes.defending / 100) * 0.09,
+                0.07,
+                0.34
               );
 
         if (rng() < foulProb) {
@@ -2267,8 +2267,38 @@ export function stepSandboxMatch(
         const nearDefEndline =
           (carrier.side === 'HOME' && carrier.pos.x < 18) ||
           (carrier.side === 'AWAY' && carrier.pos.x > PITCH_WIDTH - 18);
+        const nearAttEndline =
+          (carrier.side === 'HOME' && carrier.pos.x > PITCH_WIDTH - 22) ||
+          (carrier.side === 'AWAY' && carrier.pos.x < 22);
 
-        if (nearSideline && rng() < SET_PIECE_CALIBRATION.touchlineDuelOutChance) {
+        if (nearAttEndline && rng() < SET_PIECE_CALIBRATION.crossClearanceCornerChance) {
+          // Zagueiro bloqueia ou corta a jogada na linha de fundo → escanteio
+          const outDirX = carrier.side === 'HOME' ? 1 : -1;
+          const outDirY = carrier.pos.y < PITCH_MID_Y ? -1 : 1;
+          ball.mode = 'LOOSE';
+          ball.carrierId = null;
+          ball.passTargetId = null;
+          ball.isShot = false;
+          ball.pos = {
+            x: clamp(carrier.pos.x + outDirX * 0.8, 1.5, PITCH_WIDTH - 1.5),
+            y:
+              Math.abs(carrier.pos.y - PITCH_MID_Y) < 7
+                ? PITCH_MID_Y + outDirY * 7.5
+                : carrier.pos.y,
+          };
+          ball.vel = {
+            x: outDirX * (18.5 + rng() * 6.0),
+            y: outDirY * (11.0 + rng() * 6.5),
+          };
+          ball.z = 0.7;
+          ball.vz = 4.2 + rng() * 2.2;
+          ball.trajectoryKind = 'LOFTED';
+          ball.lastTouchSide = tackler.side;
+          carrier.holdForTargetTimer = 0;
+          carrier.activeRuleHint = null;
+          tackleCooldown = 0.6;
+          lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.55 };
+        } else if (nearSideline && rng() < SET_PIECE_CALIBRATION.touchlineDuelOutChance) {
           const outDirY = carrier.pos.y < PITCH_MID_Y ? -1 : 1;
           ball.mode = 'LOOSE';
           ball.carrierId = null;
@@ -2289,14 +2319,14 @@ export function stepSandboxMatch(
         } else if (nearDefEndline && rng() < SET_PIECE_CALIBRATION.forcedClearanceOutChance) {
           const outDirX = carrier.side === 'HOME' ? -1 : 1;
           const outDirY = carrier.pos.y < PITCH_MID_Y ? -1 : 1;
-          const clearForCorner = rng() < 0.52;
+          const clearForCorner = rng() < 0.58;
           ball.mode = 'LOOSE';
           ball.carrierId = null;
           ball.passTargetId = null;
           ball.isShot = false;
           ball.vel = clearForCorner
             ? {
-                x: outDirX * (16.0 + rng() * 6.0),
+                x: outDirX * (17.5 + rng() * 6.0),
                 y: outDirY * (12.0 + rng() * 6.0),
               }
             : {
@@ -2304,7 +2334,7 @@ export function stepSandboxMatch(
                 y: outDirY * (18.0 + rng() * 6.0),
               };
           ball.z = 0.6;
-          ball.vz = 3.2 + rng() * 2.0;
+          ball.vz = 3.6 + rng() * 2.0;
           ball.trajectoryKind = 'LOFTED';
           ball.lastTouchSide = carrier.side;
           carrier.holdForTargetTimer = 0;
