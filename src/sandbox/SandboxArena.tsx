@@ -214,6 +214,22 @@ export const SandboxArena: React.FC = () => {
         const sym =
           res.outcome === 'LEARNED' ? '✓' : res.outcome === 'PARTIAL' ? '~' : res.outcome === 'CONFUSED' ? '?' : '⏳';
         showToast(`#${dispatch.playerNumber}: ${sym} ${res.comprehension}% · "${heardText}"`);
+      } else if (dispatch.kind === 'PLAYER_RULES') {
+        let next = stateRef.current;
+        const summaries: string[] = [];
+        let lastOutcome = 'LEARNED';
+        for (const num of dispatch.playerNumbers) {
+          const res = applySituationalRule(next, num, dispatch.preview);
+          next = res.state;
+          lastOutcome = res.outcome;
+          const sym =
+            res.outcome === 'LEARNED' ? '✓' : res.outcome === 'PARTIAL' ? '~' : res.outcome === 'CONFUSED' ? '?' : '⏳';
+          summaries.push(`#${num} ${sym}${res.comprehension}%`);
+        }
+        stateRef.current = next;
+        setMatch(next);
+        playOutcomeSound(lastOutcome);
+        showToast(`Aplicado (${summaries.join(', ')})`);
       }
     },
     [playOutcomeSound, showToast]
@@ -276,6 +292,13 @@ export const SandboxArena: React.FC = () => {
         setPendingPrompt({
           heardText: transcript,
           summary: `#${result.playerNumber}: ${result.preview.summaryLabel}`,
+          dispatch: result,
+        });
+      } else if (result.kind === 'PLAYER_RULES') {
+        setPendingPrompt({
+          heardText: transcript,
+          summary: `${result.playerNumbers.length} jogadores`,
+          items: result.labels,
           dispatch: result,
         });
       } else {
@@ -511,6 +534,22 @@ export const SandboxArena: React.FC = () => {
       soundFx.playAccept();
     },
     []
+  );
+
+  const handleApplyPlayerRules = useCallback(
+    (playerNumbers: number[], preview: ParsedRulePreview) => {
+      let next = stateRef.current;
+      let lastOutcome = 'LEARNED';
+      for (const num of playerNumbers) {
+        const res = applySituationalRule(next, num, preview);
+        next = res.state;
+        lastOutcome = res.outcome;
+      }
+      stateRef.current = next;
+      setMatch(next);
+      playOutcomeSound(lastOutcome);
+    },
+    [playOutcomeSound]
   );
 
   const handleRemoveDirective = useCallback((directiveId: string) => {
@@ -840,7 +879,11 @@ export const SandboxArena: React.FC = () => {
           ? { bg: 'rgba(124, 45, 18, 0.94)', border: '#FB923C' }
           : match.eventBanner?.kind === 'CARD'
             ? { bg: 'rgba(153, 27, 27, 0.94)', border: '#F87171' }
-            : { bg: 'rgba(12, 74, 110, 0.94)', border: '#38BDF8' };
+            : match.eventBanner?.kind === 'CORNER'
+              ? { bg: 'rgba(6, 78, 59, 0.92)', border: '#34D399' }
+              : match.eventBanner?.kind === 'THROW_IN'
+                ? { bg: 'rgba(15, 23, 42, 0.92)', border: '#38BDF8' }
+                : { bg: 'rgba(12, 74, 110, 0.94)', border: '#38BDF8' };
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#0B1210] text-[#EDF3EF] flex flex-col select-none">
@@ -1137,7 +1180,7 @@ export const SandboxArena: React.FC = () => {
                   <span className="text-[#4E665A] mx-3">×</span>
                   <span style={{ color: match.opponent.jerseyHighlight }}>{match.awayScore}</span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 text-xs font-mono-num">
+                <div className="grid grid-cols-5 gap-1.5 text-xs font-mono-num">
                   <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
                     <div className="text-[9.5px] text-[#7F9A8D] uppercase">Posse</div>
                     <div className="text-sm font-bold text-[#EDF3EF]">{homePossPct}%</div>
@@ -1146,6 +1189,12 @@ export const SandboxArena: React.FC = () => {
                     <div className="text-[9.5px] text-[#7F9A8D] uppercase">Chutes</div>
                     <div className="text-sm font-bold text-[#EDF3EF]">
                       {match.stats.homeShots}×{match.stats.awayShots}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
+                    <div className="text-[9.5px] text-[#7F9A8D] uppercase">Escant.</div>
+                    <div className="text-sm font-bold text-emerald-300">
+                      {match.stats.homeCorners}×{match.stats.awayCorners}
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
@@ -1205,6 +1254,7 @@ export const SandboxArena: React.FC = () => {
           roleDirectives={match.roleDirectives}
           onToggleOrder={handleToggleTeamOrder}
           onApplyComposite={handleApplyComposite}
+          onApplyPlayerRules={handleApplyPlayerRules}
           onRemoveDirective={handleRemoveDirective}
           onClearAll={handleClearTeamOrders}
           onClearAllDirectives={handleClearAllDirectives}

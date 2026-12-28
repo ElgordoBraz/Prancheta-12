@@ -242,6 +242,7 @@ function deliverCommandToPlayer(
       relativeOffset: { ...command.relativeOffset },
       delayRemaining: 0,
       durationRemaining: 4.5,
+      arrowTimer: 1.65,
       fromMemory: false,
       status: 'LEARNED',
     };
@@ -262,6 +263,7 @@ function deliverCommandToPlayer(
       relativeOffset: { ...command.relativeOffset },
       delayRemaining: 0.35,
       durationRemaining: 3.2,
+      arrowTimer: 1.4,
       fromMemory: false,
       status: 'PARTIAL',
     };
@@ -387,6 +389,7 @@ export function applySituationalRule(
     const status = statusFromComprehension(comprehension);
     updatedRule = {
       ...prev,
+      polarity: preview.polarity ?? prev.polarity ?? 'POSITIVE',
       rawText: preview.rawText,
       summaryLabel: preview.summaryLabel,
       comprehension,
@@ -403,6 +406,7 @@ export function applySituationalRule(
       playerNumber,
       trigger: preview.trigger,
       action: preview.action,
+      polarity: preview.polarity ?? 'POSITIVE',
       targetPlayerNumber: preview.targetPlayerNumber,
       rawText: preview.rawText,
       summaryLabel: preview.summaryLabel,
@@ -485,7 +489,8 @@ export function flushQueuedCommands(state: SandboxMatchState): {
 
 export function findTriggeredInstruction(
   player: SandboxPlayer,
-  state: SandboxMatchState
+  state: SandboxMatchState,
+  rng?: () => number
 ): ActiveOrder | null {
   if (player.side !== 'HOME' || player.role === 'GK' || player.sentOff) return null;
   if (player.activeOrder || player.memoryCooldown > 0) return null;
@@ -508,7 +513,7 @@ export function findTriggeredInstruction(
   const best = candidates[0];
   if (!best) return null;
 
-  const resolvedTarget = resolveDynamicOrderTarget(
+  const baseResolvedTarget = resolveDynamicOrderTarget(
     best.situation.targetMode,
     best.targetPoint,
     best.relativeOffset,
@@ -517,7 +522,31 @@ export function findTriggeredInstruction(
   );
 
   // Evita disparar corrida redundante se o jogador já estiver colado no alvo
-  if (dist(player.pos, resolvedTarget) < 5) return null;
+  if (dist(player.pos, baseResolvedTarget) < 5) return null;
+
+  // Quando rodando em partida (rng fornecido), aplica decisão probabilística e contextual
+  // para evitar movimentos robotizados idênticos em 100% dos ataques (exceção: cobertura de goleiro 1x1).
+  let resolvedTarget = baseResolvedTarget;
+  if (rng && best.intent !== 'COVER_GK') {
+    const opponentsNearTarget = state.players.filter(
+      (o) => o.side !== player.side && !o.sentOff && o.role !== 'GK' && dist(o.pos, baseResolvedTarget) < 5.5
+    ).length;
+    const baseProb = best.status === 'LEARNED' ? 0.7 : 0.44;
+    const spaceAdj = opponentsNearTarget === 0 ? 0.14 : opponentsNearTarget >= 2 ? -0.32 : -0.12;
+    const triggerProb = clamp(baseProb + spaceAdj, 0.22, 0.85);
+
+    if (rng() > triggerProb) {
+      return null;
+    }
+
+    // Variação orgânica no ângulo/profundidade do movimento
+    const jitterX = (rng() - 0.5) * 6.5;
+    const jitterY = (rng() - 0.5) * 5.5;
+    resolvedTarget = {
+      x: clamp(baseResolvedTarget.x + jitterX, 4, PITCH_WIDTH - 4),
+      y: clamp(baseResolvedTarget.y + jitterY, 4, PITCH_HEIGHT - 4),
+    };
+  }
 
   if (best.status === 'PARTIAL') {
     return {
@@ -534,6 +563,7 @@ export function findTriggeredInstruction(
       relativeOffset: { ...best.relativeOffset },
       delayRemaining: 0.4,
       durationRemaining: 3.1,
+      arrowTimer: 0.85,
       fromMemory: true,
       status: 'PARTIAL',
     };
@@ -550,6 +580,7 @@ export function findTriggeredInstruction(
     relativeOffset: { ...best.relativeOffset },
     delayRemaining: 0,
     durationRemaining: 4.2,
+    arrowTimer: 0.9,
     fromMemory: true,
     status: 'LEARNED',
   };

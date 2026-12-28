@@ -33,6 +33,7 @@ export const TEAM_ORDER_GROUPS: Array<{ id: TeamOrderGroup; title: string }> = [
   { id: 'HEIGHT', title: 'Altura do Bloco' },
   { id: 'WIDTH', title: 'Amplitude' },
   { id: 'TEMPO', title: 'Ritmo de Jogo' },
+  { id: 'FINISHING', title: 'Finalização' },
 ];
 
 export const TEAM_ORDER_CATALOG: Record<TeamOrderId, TeamOrderDefinition> = {
@@ -100,6 +101,22 @@ export const TEAM_ORDER_CATALOG: Record<TeamOrderId, TeamOrderDefinition> = {
     description: 'Acelera decisões e busca passes verticais em profundidade.',
     voiceExample: '"Contra-ataque rápido!"',
   },
+  NO_LONG_SHOTS: {
+    id: 'NO_LONG_SHOTS',
+    label: 'Sem Chute de Fora',
+    shortLabel: 'Sem chute longo',
+    group: 'FINISHING',
+    description: 'Evita chutes de fora da área e busca passe ou infiltração limpa.',
+    voiceExample: '"Não chutar de fora da área!"',
+  },
+  SHOOT_FROM_DISTANCE: {
+    id: 'SHOOT_FROM_DISTANCE',
+    label: 'Arriscar de Fora',
+    shortLabel: 'Chutar de fora',
+    group: 'FINISHING',
+    description: 'Autoriza finalizações de média distância quando abrir espaço.',
+    voiceExample: '"Pode arriscar de fora da área!"',
+  },
 };
 
 export const TEAM_ORDER_LIST: TeamOrderDefinition[] = [
@@ -111,6 +128,8 @@ export const TEAM_ORDER_LIST: TeamOrderDefinition[] = [
   TEAM_ORDER_CATALOG.WIDE_PLAY,
   TEAM_ORDER_CATALOG.POSSESSION_SHORT,
   TEAM_ORDER_CATALOG.FAST_COUNTER,
+  TEAM_ORDER_CATALOG.NO_LONG_SHOTS,
+  TEAM_ORDER_CATALOG.SHOOT_FROM_DISTANCE,
 ];
 
 export type ParsedMultiTeamOrderResult =
@@ -271,6 +290,62 @@ export function parseMultiTeamOrdersFromText(rawText: string): ParsedMultiTeamOr
     pushOrder('FAST_COUNTER');
   }
 
+  // Finalização: checa negação/proibição ANTES de permissões positivas
+  if (
+    has(
+      'nao chutar de fora',
+      'nao chuta de fora',
+      'nao chutem de fora',
+      'nao chute de fora',
+      'sem chute de fora',
+      'sem chutar de fora',
+      'evita chutar de fora',
+      'evitar chute de fora',
+      'evitem chutar de fora',
+      'nao arriscar de fora',
+      'nao arrisca de fora',
+      'nao arrisquem de fora',
+      'nao bater de fora',
+      'nao bate de fora',
+      'nao batam de fora',
+      'nao chutar de longe',
+      'nao chuta de longe',
+      'nao chutem de longe',
+      'sem chute de longe',
+      'para de chutar de fora',
+      'parar de chutar de fora',
+      'parem de chutar de fora',
+      'nao chuta fora da area',
+      'nao chutar fora da area',
+      'nao chutem fora da area',
+      'evita chute longo',
+      'sem chute longo',
+      'nao finaliza de fora',
+      'nao finalizar de fora',
+      'nao finalizem de fora'
+    ) ||
+    ((has('de fora', 'fora da area', 'de longe', 'longa distancia', 'meia distancia')) &&
+      has('nao chuta', 'nao chutar', 'nao chutem', 'nao chute', 'sem chuta', 'sem chute', 'evita chuta', 'evitar chuta', 'para de chuta', 'parar de chuta', 'nao arrisca', 'nao bate', 'nunca chuta'))
+  ) {
+    pushOrder('NO_LONG_SHOTS');
+  } else if (
+    has(
+      'arrisca de fora',
+      'arriscar de fora',
+      'chuta de fora',
+      'chutar de fora',
+      'chutem de fora',
+      'pode chutar de fora',
+      'pode arriscar de fora',
+      'bate de fora',
+      'bater de fora',
+      'chuta de longe',
+      'chutar de longe'
+    )
+  ) {
+    pushOrder('SHOOT_FROM_DISTANCE');
+  }
+
   if (found.length === 0) return null;
   return { type: 'SET', orderIds: found };
 }
@@ -325,10 +400,138 @@ const WORD_SUBJECTS: Record<string, number> = {
   dezenove: 19,
 };
 
-function findLeadingPlayerSubject(
+const SUBJECT_STOP_WORDS = new Set([
+  'se',
+  'quando',
+  'caso',
+  'enquanto',
+  'nao',
+  'nunca',
+  'jamais',
+  'sem',
+  'evita',
+  'evite',
+  'evitem',
+  'evitar',
+  'para',
+  'pare',
+  'parem',
+  'parar',
+  'fecha',
+  'feche',
+  'fechem',
+  'fechar',
+  'segura',
+  'segure',
+  'segurem',
+  'segurar',
+  'toca',
+  'toque',
+  'toquem',
+  'tocar',
+  'passa',
+  'passe',
+  'passem',
+  'passar',
+  'chuta',
+  'chute',
+  'chutem',
+  'chutar',
+  'arrisca',
+  'arrischem',
+  'arriscar',
+  'faz',
+  'faca',
+  'facam',
+  'fazer',
+  'volta',
+  'volte',
+  'voltem',
+  'voltar',
+  'aperta',
+  'aperte',
+  'apertem',
+  'apertar',
+  'pressiona',
+  'pressione',
+  'pressionem',
+  'pressionar',
+  'aproxima',
+  'aproxime',
+  'aproximem',
+  'aproximar',
+  'fica',
+  'fique',
+  'fiquem',
+  'ficar',
+  'sobe',
+  'suba',
+  'subam',
+  'subir',
+  'corre',
+  'corra',
+  'corram',
+  'correr',
+  'dribla',
+  'drible',
+  'driblem',
+  'driblar',
+  'marca',
+  'marque',
+  'marquem',
+  'marcar',
+  'cobre',
+  'cubra',
+  'cubram',
+  'cobrir',
+  'vai',
+  'va',
+  'vao',
+  'joga',
+  'jogue',
+  'joguem',
+  'jogar',
+  'quero',
+  'manda',
+  'pede',
+  'espera',
+  'espere',
+  'esperem',
+  'protege',
+  'proteja',
+  'acompanha',
+  'acompanhe',
+  'acompanhem',
+  'recua',
+  'recue',
+  'recuem',
+]);
+
+function extractSubjectPrefix(rawText: string): string {
+  // Mantém vírgulas que apenas separam números/destinatários (ex.: "camisas 7, 9 e 11, ...")
+  const withListCommasJoined = rawText.replace(
+    /\s*,\s*(?=(?:(?:e|ou|o|a|os|as|meu|minha|nosso|nossa|camisas?|numeros?)\s+)*#?(?:\d{1,2}|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|catorze|quatorze|quinze|dezessete|dezenove)\b)/gi,
+    ' '
+  );
+  const beforePunct = withListCommasJoined.split(/[,;:.!]/)[0] ?? withListCommasJoined;
+  const normPrefix = normalizeText(beforePunct);
+  if (!normPrefix) return '';
+
+  const tokens = normPrefix.split(' ');
+  const kept: string[] = [];
+  for (const tok of tokens) {
+    if (kept.length > 0 && SUBJECT_STOP_WORDS.has(tok)) break;
+    kept.push(tok);
+    if (kept.length >= 16) break;
+  }
+  return kept.join(' ');
+}
+
+function findLeadingPlayerSubjects(
+  rawText: string,
   norm: string,
   players: SandboxPlayer[]
-): number | null {
+): number[] {
   if (
     norm.includes('todo mundo') ||
     norm.includes('time todo') ||
@@ -337,17 +540,39 @@ function findLeadingPlayerSubject(
       norm
     )
   ) {
-    return null;
+    return [];
   }
 
-  const leadingMatch = norm.match(
-    /^(?:ei |eh |oi |fala |vai )?(?:camisa |numero |#|o |a )?(\d{1,2}|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|catorze|quatorze|quinze|dezessete|dezenove)\b/
-  );
-  if (leadingMatch) {
-    const raw = leadingMatch[1];
-    const num = /^\d+$/.test(raw) ? Number(raw) : WORD_SUBJECTS[raw];
-    const activePlayer = players.find((p) => p.side === 'HOME' && p.number === num && p.role !== 'GK' && !p.sentOff);
-    if (activePlayer) return activePlayer.number;
+  const prefix = extractSubjectPrefix(rawText);
+  if (!prefix) return [];
+
+  // Evita confundir frases que começam diretamente com condição ("quando o 10...", "se o 10...", "nao chutar...")
+  const firstTok = prefix.split(' ')[0];
+  if (SUBJECT_STOP_WORDS.has(firstTok)) {
+    return [];
+  }
+
+  const found: number[] = [];
+  const addIfActive = (num: number) => {
+    if (found.includes(num)) return;
+    const active = players.find(
+      (p) => p.side === 'HOME' && p.number === num && p.role !== 'GK' && !p.sentOff
+    );
+    if (active) found.push(active.number);
+  };
+
+  // Suporta "meu 10 e meu 11", "camisas 7, 9 e 11", "o 10", "#10 e #11", "onze"
+  const numRegex = /(?:^|\s)(?:ei|eh|oi|fala|vai|meu|minha|nosso|nossa|camisas?|numeros?|#|o|a|os|as|e|com)?\s*#?(\d{1,2})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = numRegex.exec(prefix)) !== null) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 19) addIfActive(n);
+  }
+
+  const prefixTokens = prefix.split(' ');
+  for (const tok of prefixTokens) {
+    const mapped = WORD_SUBJECTS[tok];
+    if (mapped) addIfActive(mapped);
   }
 
   const rolePrefixes: Array<[string, string[]]> = [
@@ -358,19 +583,28 @@ function findLeadingPlayerSubject(
     ['centroavante', ['CA']],
     ['atacante', ['CA', 'SA']],
     ['armador', ['MEI']],
+    ['meia', ['MEI', 'MC']],
     ['volante', ['VOL']],
     ['lateral esquerdo', ['LE', 'ALE']],
     ['lateral direito', ['LD', 'ALD']],
     ['zagueiro', ['ZAG']],
   ];
   for (const [phrase, roles] of rolePrefixes) {
-    if (norm.startsWith(phrase) || norm.includes(`ei ${phrase}`)) {
-      const found = players.find((p) => p.side === 'HOME' && roles.includes(p.role) && p.role !== 'GK' && !p.sentOff);
-      if (found) return found.number;
+    if (prefix.includes(phrase)) {
+      const rolePlayer = players.find(
+        (p) => p.side === 'HOME' && roles.includes(p.role) && p.role !== 'GK' && !p.sentOff
+      );
+      if (rolePlayer) addIfActive(rolePlayer.number);
     }
   }
 
-  return null;
+  // Valida que o prefixo começa mesmo com um identificador de jogador (evita capturar números soltos no meio de ordens coletivas)
+  const leadingCheck = /^(?:(?:ei|eh|oi|fala|vai|meu|minha|nosso|nossa|o|a|os|as|camisas?|numeros?)\s+)*(?:#?\d{1,2}|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|catorze|quatorze|quinze|dezessete|dezenove|ponta esquerda|meia esquerda|ponta direita|meia direita|centroavante|atacante|armador|meia|volante|lateral esquerdo|lateral direito|zagueiro)\b/;
+  if (!leadingCheck.test(prefix)) {
+    return [];
+  }
+
+  return found;
 }
 
 export type LiveVoiceDispatchResult =
@@ -383,6 +617,12 @@ export type LiveVoiceDispatchResult =
   | { kind: 'TEAM_ORDERS'; orderIds: TeamOrderId[]; labels: string[] }
   | { kind: 'CLEAR_TEAM_ORDERS' }
   | { kind: 'PLAYER_RULE'; playerNumber: number; preview: ParsedRulePreview }
+  | {
+      kind: 'PLAYER_RULES';
+      playerNumbers: number[];
+      preview: ParsedRulePreview;
+      labels: string[];
+    }
   | { kind: 'UNRECOGNIZED'; rawText: string };
 
 export function parseLiveVoiceCommand(
@@ -398,13 +638,41 @@ export function parseLiveVoiceCommand(
     return { kind: 'CLEAR_TEAM_ORDERS' };
   }
 
-  // 2) Instrução individual dirigida a um jogador específico (#11, camisa 9, etc.)
-  const subjectNum = findLeadingPlayerSubject(norm, state.players);
-  if (subjectNum !== null) {
-    const preview = parseSituationalInstruction(rawText, subjectNum, state);
+  // 2) Instrução individual ou para múltiplos jogadores (#11, "meu 10 e meu 11", "camisas 7, 9 e 11", etc.)
+  const subjectNums = findLeadingPlayerSubjects(rawText, norm, state.players);
+  if (subjectNums.length > 0) {
+    // Passa o primeiro número como sujeito e remove o prefixo de destinatários só na extração do companheiro-alvo
+    const joinedForSlice = rawText.replace(
+      /\s*,\s*(?=(?:(?:e|ou|o|a|os|as|meu|minha|nosso|nossa|camisas?|numeros?)\s+)*#?(?:\d{1,2}|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|catorze|quatorze|quinze|dezessete|dezenove)\b)/gi,
+      ' '
+    );
+    const afterSubjects = joinedForSlice.includes(',')
+      ? joinedForSlice.slice(joinedForSlice.indexOf(',') + 1).trim()
+      : joinedForSlice.slice(extractSubjectPrefix(rawText).length).trim() || rawText;
+    const preview = parseSituationalInstruction(afterSubjects, subjectNums[0], state)
+      ?? parseSituationalInstruction(rawText, subjectNums[0], state);
     if (preview) {
-      return { kind: 'PLAYER_RULE', playerNumber: subjectNum, preview };
+      const normalizedPreview: ParsedRulePreview = {
+        ...preview,
+        rawText: rawText.trim(),
+        // Evita apontar um dos próprios destinatários como "companheiro alvo" quando a ordem é coletiva ao grupo
+        targetPlayerNumber:
+          preview.targetPlayerNumber && subjectNums.includes(preview.targetPlayerNumber)
+            ? null
+            : preview.targetPlayerNumber,
+      };
+      if (subjectNums.length === 1) {
+        return { kind: 'PLAYER_RULE', playerNumber: subjectNums[0], preview: normalizedPreview };
+      }
+      return {
+        kind: 'PLAYER_RULES',
+        playerNumbers: subjectNums,
+        preview: normalizedPreview,
+        labels: subjectNums.map((n) => `#${n}: ${normalizedPreview.summaryLabel}`),
+      };
     }
+    // Anti-alucinação: citou jogadores específicos, mas não reconhecemos a ação
+    return { kind: 'UNRECOGNIZED', rawText };
   }
 
   // 3) Instruções compostas por setor/função (ex.: "laterais subam como pontas e pontas cortem para dentro")
@@ -432,7 +700,7 @@ export function parseLiveVoiceCommand(
     return { kind: 'UNRECOGNIZED', rawText };
   }
 
-  // 4) Ordens coletivas gerais (ex.: "sobe a marcação e joga por fora")
+  // 4) Ordens coletivas gerais (ex.: "sobe a marcação e joga por fora", "não chutar de fora da área")
   if (quickClear?.type === 'SET') {
     return {
       kind: 'TEAM_ORDERS',

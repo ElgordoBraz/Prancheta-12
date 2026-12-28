@@ -358,15 +358,55 @@ export function renderPitch(
     ctx.restore();
   }
 
-  // Raio visual de 9.15m e marcação da barreira em faltas diretas
-  if (state.pendingRestart?.kind === 'FREE_KICK' && state.pendingRestart.isDirectShot) {
+  // Marcações visuais de bolas paradas (falta com barreira, escanteio e lateral)
+  if (state.pendingRestart?.kind === 'FREE_KICK') {
     const spotC = pitchToCanvas(state.pendingRestart.spot, t);
     ctx.save();
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.25)';
-    ctx.lineWidth = 1.3;
-    ctx.setLineDash([5, 5]);
+    // Anel no local exato da bola parada
+    ctx.strokeStyle = `rgba(251, 191, 36, ${0.55 + pulse * 0.35})`;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(spotC.x, spotC.y, 9.15 * t.unitScale, 0, Math.PI * 2);
+    ctx.arc(spotC.x, spotC.y, 5.5 + pulse * 2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (state.wallSpots.length > 0) {
+      // Raio regulamentar de 9.15m
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.28)';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(spotC.x, spotC.y, 9.15 * t.unitScale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Linha de spray da barreira
+      const firstW = pitchToCanvas(state.wallSpots[0], t);
+      const lastW = pitchToCanvas(state.wallSpots[state.wallSpots.length - 1], t);
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.65)';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(firstW.x, firstW.y);
+      ctx.lineTo(lastW.x, lastW.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (state.pendingRestart?.kind === 'CORNER') {
+    const spotC = pitchToCanvas(state.pendingRestart.spot, t);
+    ctx.save();
+    ctx.strokeStyle = `rgba(52, 211, 153, ${0.55 + pulse * 0.35})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(spotC.x, spotC.y, 7 + pulse * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  } else if (state.pendingRestart?.kind === 'THROW_IN') {
+    const spotC = pitchToCanvas(state.pendingRestart.spot, t);
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${0.55 + pulse * 0.35})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(spotC.x, spotC.y, 6 + pulse * 2.5, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -388,39 +428,54 @@ export function renderPitch(
     ctx.restore();
   }
 
-  // 1) Setas táticas ativas, da memória e enfileiradas na pausa
+  // 1) Setas táticas ativas (com fade rápido para não poluir), da memória (discretas) e enfileiradas na pausa
   if (opts.interactionMode === 'TACTICS') {
     for (const player of state.players) {
       if (player.side !== 'HOME' || player.sentOff) continue;
       const pCanvas = pitchToCanvas(player.pos, t);
+      const isInspected =
+        opts.hoveredPlayerNumber === player.number || opts.selectedPlayerNumber === player.number;
 
       if (player.activeOrder) {
-        const targetC = pitchToCanvas(player.activeOrder.target, t);
-        const arrowColor =
-          player.activeOrder.intent === 'COVER_GK'
-            ? '#38BDF8'
-            : player.activeOrder.status === 'LEARNED'
-              ? '#34D399'
-              : '#FBBF24';
+        const timer = player.activeOrder.arrowTimer;
+        const showArrow = isInspected || timer === undefined || timer > 0;
+        if (showArrow) {
+          const fade = isInspected
+            ? 1
+            : timer !== undefined
+              ? Math.min(1, timer / 0.45)
+              : 1;
+          const baseAlpha = player.activeOrder.fromMemory ? 0.32 : 0.78;
+          const finalAlpha = Math.max(0.06, baseAlpha * fade);
+          const targetC = pitchToCanvas(player.activeOrder.target, t);
+          const arrowColor =
+            player.activeOrder.intent === 'COVER_GK'
+              ? '#38BDF8'
+              : player.activeOrder.status === 'LEARNED'
+                ? '#34D399'
+                : '#FBBF24';
 
-        drawArrow(
-          ctx,
-          pCanvas,
-          targetC,
-          arrowColor,
-          player.activeOrder.fromMemory ? 1.8 : 2.4,
-          player.activeOrder.fromMemory || player.activeOrder.status === 'PARTIAL' ? [6, 5] : [],
-          player.activeOrder.fromMemory ? 0.56 : 0.9,
-          8
-        );
+          drawArrow(
+            ctx,
+            pCanvas,
+            targetC,
+            arrowColor,
+            player.activeOrder.fromMemory ? 1.35 : 2.1,
+            player.activeOrder.fromMemory || player.activeOrder.status === 'PARTIAL' ? [5, 5] : [],
+            finalAlpha,
+            player.activeOrder.fromMemory ? 6.5 : 8
+          );
 
-        ctx.save();
-        ctx.fillStyle = arrowColor;
-        ctx.globalAlpha = player.activeOrder.fromMemory ? 0.45 : 0.8;
-        ctx.beginPath();
-        ctx.arc(targetC.x, targetC.y, 2.8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+          if (!player.activeOrder.fromMemory || isInspected) {
+            ctx.save();
+            ctx.fillStyle = arrowColor;
+            ctx.globalAlpha = finalAlpha * 0.85;
+            ctx.beginPath();
+            ctx.arc(targetC.x, targetC.y, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
       }
 
       if (player.queuedCommand) {
@@ -484,17 +539,23 @@ export function renderPitch(
     }
   }
 
-  // 2) Rastro da bola
+  // 2) Rastro da bola (acompanha altura Z no ar)
   if (state.ball.trail.length > 1) {
     for (let i = 0; i < state.ball.trail.length; i++) {
-      const tp = pitchToCanvas(state.ball.trail[i], t);
+      const pt = state.ball.trail[i];
+      const ptZ = Math.max(0, pt.z ?? 0);
+      const tp = pitchToCanvas(pt, t);
+      const liftY = ptZ * t.unitScale * 0.42;
+      const zScale = 1 + Math.min(0.55, ptZ / 5.5);
       const frac = (i + 1) / state.ball.trail.length;
       ctx.save();
       ctx.fillStyle = state.ball.isShot
-        ? `rgba(251, 191, 36, ${frac * 0.35})`
-        : `rgba(255, 255, 255, ${frac * 0.22})`;
+        ? `rgba(251, 191, 36, ${frac * 0.36})`
+        : ptZ > 0.65
+          ? `rgba(186, 230, 253, ${frac * 0.32})`
+          : `rgba(255, 255, 255, ${frac * 0.22})`;
       ctx.beginPath();
-      ctx.arc(tp.x, tp.y, Math.max(1.5, BALL_RADIUS * t.unitScale * frac * 0.85), 0, Math.PI * 2);
+      ctx.arc(tp.x, tp.y - liftY, Math.max(1.5, BALL_RADIUS * t.unitScale * frac * 0.85 * zScale), 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -708,31 +769,62 @@ export function renderPitch(
     }
   }
 
-  // 4) Bola
+  // 4) Bola com feedback 2D de altura (eixo Z): sombra deslocada no gramado + escala e elevação
   const ballC = pitchToCanvas(state.ball.pos, t);
-  const ballR = Math.max(3.8, Math.min(5.8, BALL_RADIUS * t.unitScale * 0.95));
+  const ballZ = Math.max(0, state.ball.z ?? 0);
+  const baseBallR = Math.max(3.8, Math.min(5.8, BALL_RADIUS * t.unitScale * 0.95));
+  const heightScale = 1 + Math.min(0.65, ballZ / 5.2);
+  const ballR = baseBallR * heightScale;
+  const liftPx = ballZ * t.unitScale * 0.42;
+  const drawBallX = ballC.x;
+  const drawBallY = ballC.y - liftPx;
+
   ctx.save();
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  // Sombra projetada no gramado (desloca e suaviza conforme a bola sobe)
+  const shadowOffsetX = 1.0 + ballZ * 1.65;
+  const shadowOffsetY = 1.4 + ballZ * 2.15;
+  const shadowAlpha = Math.max(0.16, 0.48 - ballZ * 0.05);
+  const shadowRx = baseBallR * Math.max(0.62, 1 - ballZ * 0.045);
+  const shadowRy = shadowRx * (ballZ > 0.35 ? 0.72 : 1);
+  ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha.toFixed(2)})`;
   ctx.beginPath();
-  ctx.arc(ballC.x + 1, ballC.y + 1.4, ballR, 0, Math.PI * 2);
+  ctx.ellipse(
+    ballC.x + shadowOffsetX,
+    ballC.y + shadowOffsetY,
+    shadowRx,
+    shadowRy,
+    0,
+    0,
+    Math.PI * 2
+  );
   ctx.fill();
 
   const bGrad = ctx.createRadialGradient(
-    ballC.x - ballR * 0.3,
-    ballC.y - ballR * 0.3,
+    drawBallX - ballR * 0.3,
+    drawBallY - ballR * 0.3,
     0.8,
-    ballC.x,
-    ballC.y,
+    drawBallX,
+    drawBallY,
     ballR
   );
   bGrad.addColorStop(0, '#FFFFFF');
-  bGrad.addColorStop(1, '#CBD5E1');
+  bGrad.addColorStop(1, ballZ > 0.65 ? '#E2E8F0' : '#CBD5E1');
   ctx.fillStyle = bGrad;
   ctx.beginPath();
-  ctx.arc(ballC.x, ballC.y, ballR, 0, Math.PI * 2);
+  ctx.arc(drawBallX, drawBallY, ballR, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 1.1;
+
+  ctx.strokeStyle = ballZ > 0.65 ? '#1E293B' : '#0F172A';
+  ctx.lineWidth = ballZ > 0.65 ? 1.25 : 1.1;
   ctx.stroke();
+
+  // Halo sutil quando a bola está claramente no ar (viradas, cruzamentos, chutes altos)
+  if (ballZ > 0.85) {
+    ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.45, (ballZ - 0.85) * 0.14).toFixed(2)})`;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(drawBallX, drawBallY, ballR + 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.restore();
 }

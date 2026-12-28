@@ -82,3 +82,39 @@ export const OFFBALL_RUN_TRIGGERS = {
   supportDurationSec: 2.3,
   supportCooldownSec: 5.7,
 } as const;
+
+export const BALL_PHYSICS_CALIBRATION = {
+  gravityMps2: 14.5,
+  bounceRestitution: 0.42,
+  airDragShot: 0.22,
+  airDragPass: 0.34,
+  groundDragShot: 0.46,
+  groundDragPass: 0.86,
+  // Alcances verticais de interceptação / domínio (metros)
+  outfieldInterceptMaxHeightM: 1.85,
+  aerialTargetReachHeightM: 2.35,
+  gkReachHeightM: 2.8,
+  wallBlockHeightM: 2.15,
+  // Raio e reação de interceptação para passes rasteiros (corredor real de bote)
+  baseInterceptRadiusM: 1.15,
+  maxInterceptRadiusM: 1.65,
+  laneReactionDistM: 3.6,
+  loftedSwitchMinDistM: 26,
+} as const;
+
+export const SET_PIECE_CALIBRATION = {
+  freeKickDirectMaxDistM: 31,
+  freeKickCrossMaxDistM: 43,
+  freeKickPauseSec: 1.5,
+  cornerPauseSec: 1.35,
+  throwInPauseSec: 0.95,
+  // Probabilidades de desvios, espalmadas e saídas pela linha (geram escanteios e laterais realistas)
+  gkParryChance: 0.48,
+  defenderShotBlockChance: 0.36,
+  crossClearanceCornerChance: 0.48,
+  touchlineDuelZoneM: 15.5,
+  touchlineDuelOutChance: 0.44,
+  underPressurePassErrorMult: 1.85,
+  forcedClearanceOutChance: 0.36,
+} as const;
+

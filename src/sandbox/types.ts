@@ -29,9 +29,11 @@ export type TeamOrderId =
   | 'POSSESSION_SHORT'
   | 'FAST_COUNTER'
   | 'ALL_OUT_ATTACK'
-  | 'PROTECT_BOX';
+  | 'PROTECT_BOX'
+  | 'NO_LONG_SHOTS'
+  | 'SHOOT_FROM_DISTANCE';
 
-export type TeamOrderGroup = 'HEIGHT' | 'WIDTH' | 'TEMPO';
+export type TeamOrderGroup = 'HEIGHT' | 'WIDTH' | 'TEMPO' | 'FINISHING';
 
 export interface ActiveTeamOrder {
   id: TeamOrderId;
@@ -125,24 +127,31 @@ export type SituationalTrigger =
   | 'SELF_UNDER_PRESSURE'
   | 'GK_EXPOSED_1V1'
   | 'SPACE_NEAR_BOX'
+  | 'OUTSIDE_BOX'
+  | 'TEAM_PRESSING'
   | 'DEFENDING';
 
 export type SituationalAction =
   | 'HOLD_AND_PASS_ON_OPENING'
   | 'PASS_FIRST_TIME'
   | 'SHOOT_AGGRESSIVE'
+  | 'NO_LONG_SHOTS'
   | 'DRIBBLE_TAKE_ON'
   | 'RUN_IN_BEHIND'
   | 'DROP_TO_RECEIVE'
   | 'COVER_GK'
   | 'HOLD_DEFENSIVE_LINE'
+  | 'COVER_PASSING_LANES'
   | 'PRESS_BALL_CARRIER';
+
+export type CommandPolarity = 'POSITIVE' | 'NEGATIVE';
 
 export interface SituationalRule {
   id: string;
   playerNumber: number;
   trigger: SituationalTrigger;
   action: SituationalAction;
+  polarity?: CommandPolarity;
   targetPlayerNumber: number | null;
   rawText: string;
   summaryLabel: string;
@@ -155,6 +164,7 @@ export interface SituationalRule {
 export interface ParsedRulePreview {
   trigger: SituationalTrigger;
   action: SituationalAction;
+  polarity?: CommandPolarity;
   targetPlayerNumber: number | null;
   rawText: string;
   summaryLabel: string;
@@ -171,6 +181,7 @@ export interface ActiveOrder {
   relativeOffset?: Vec2;
   delayRemaining: number;
   durationRemaining: number;
+  arrowTimer?: number;
   fromMemory: boolean;
   status: ComprehensionStatus;
 }
@@ -219,20 +230,33 @@ export interface SandboxPlayer {
   activeRuleHint: string | null;
 }
 
+export type BallTrajectoryKind = 'GROUND' | 'LOFTED' | 'CROSS' | 'SHOT_LOW' | 'SHOT_HIGH';
+
+export interface BallTrailPoint {
+  x: number;
+  y: number;
+  z?: number;
+}
+
 export interface BallState {
   pos: Vec2;
   vel: Vec2;
+  z: number; // altura acima do gramado (metros)
+  vz: number; // velocidade vertical (m/s)
+  trajectoryKind: BallTrajectoryKind;
   mode: 'CARRIED' | 'IN_FLIGHT' | 'LOOSE';
   carrierId: string | null;
   passTargetId: string | null;
   lastTouchSide: TeamSide;
   isShot: boolean;
-  trail: Vec2[];
+  trail: BallTrailPoint[];
   offsideFlagged: boolean;
   offsideTargetId: string | null;
   offsideLineX: number | null;
   offsideSpot: Vec2 | null;
 }
+
+export type FreeKickDecision = 'DIRECT_SHOT' | 'CROSS' | 'SHORT_PASS';
 
 export type PendingRestart =
   | { kind: 'KICKOFF'; side: TeamSide }
@@ -243,12 +267,15 @@ export type PendingRestart =
       spot: Vec2;
       takerId: string;
       isDirectShot: boolean;
+      decision?: FreeKickDecision;
       wallSpots: Vec2[];
     }
-  | { kind: 'PENALTY'; side: TeamSide; spot: Vec2; takerId: string };
+  | { kind: 'PENALTY'; side: TeamSide; spot: Vec2; takerId: string }
+  | { kind: 'CORNER'; side: TeamSide; spot: Vec2; takerId: string; cornerTop: boolean }
+  | { kind: 'THROW_IN'; side: TeamSide; spot: Vec2; takerId: string };
 
 export interface MatchEventBanner {
-  kind: 'GOAL' | 'OFFSIDE' | 'FOUL' | 'PENALTY' | 'CARD';
+  kind: 'GOAL' | 'OFFSIDE' | 'FOUL' | 'PENALTY' | 'CARD' | 'CORNER' | 'THROW_IN';
   title: string;
   subtitle: string;
   side: TeamSide;
@@ -275,6 +302,10 @@ export interface SandboxStats {
   awayOffsides: number;
   homeCards: number;
   awayCards: number;
+  homeCorners: number;
+  awayCorners: number;
+  homeThrowIns: number;
+  awayThrowIns: number;
 }
 
 export type RoleTargetGroup =
@@ -299,7 +330,9 @@ export type RoleDirectiveBehavior =
   | 'DROP_TO_BUILDUP'
   | 'RUN_IN_BEHIND_GROUP'
   | 'PRESS_HIGH_GROUP'
-  | 'TRACK_BACK_DEFENSE';
+  | 'TRACK_BACK_DEFENSE'
+  | 'COVER_PASSING_LANES'
+  | 'NO_LONG_SHOTS';
 
 export type DirectivePhase = 'ATTACK' | 'DEFENSE' | 'BOTH';
 

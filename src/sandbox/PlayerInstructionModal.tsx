@@ -194,6 +194,11 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
                   <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
                     <Sparkles className="w-3 h-3" />
                     O jogo entendeu:
+                    {parsedPreview.polarity === 'NEGATIVE' && (
+                      <span className="ml-1 px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-400/50 text-rose-200">
+                        Restrição
+                      </span>
+                    )}
                   </div>
                   <div data-testid="parsed-rule-preview" className="font-semibold text-[#ECFDF5]">
                     {parsedPreview.summaryLabel}
@@ -202,9 +207,9 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
               ) : (
                 <div>
                   Ainda não reconheci o comando. Tente citar ações como{' '}
-                  <strong>segura e toca</strong>, <strong>facão</strong>,{' '}
-                  <strong>cobrir goleiro</strong>, <strong>chuta</strong> ou{' '}
-                  <strong>não sobe</strong>.
+                  <strong>não chutar de fora da área</strong>, <strong>fechem as linhas de passe</strong>,{' '}
+                  <strong>segura e toca</strong>, <strong>facão</strong> ou{' '}
+                  <strong>cobrir goleiro</strong>.
                 </div>
               )}
             </div>
@@ -259,6 +264,11 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
                   >
                     <div className="min-w-0">
                       <div className="text-[#E2EFE8] font-medium leading-snug">
+                        {rule.polarity === 'NEGATIVE' && (
+                          <span className="mr-1.5 text-[9.5px] font-bold uppercase text-rose-300">
+                            [Restrição]
+                          </span>
+                        )}
                         {rule.summaryLabel}
                       </div>
                       <div

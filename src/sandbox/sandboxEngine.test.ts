@@ -1134,3 +1134,325 @@ test('calibrated 2-minute match telemetry shows realistic block width and balanc
   assert.ok(avgWidth >= 30 && avgWidth <= 62, `Expected realistic avg HOME block width (30..62m), got ${avgWidth.toFixed(1)}m`);
   assert.ok(state.stats.homeShots + state.stats.awayShots <= 45, `Too many shots for 2-min match: ${state.stats.homeShots}+${state.stats.awayShots}`);
 });
+
+test('negative order "não chutar de fora da área" parses for team & player and blocks long shots in simulation', () => {
+  const state = createSandboxMatch();
+
+  const teamCmd = parseLiveVoiceCommand('Não chutar de fora da área', state);
+  assert.equal(teamCmd.kind, 'TEAM_ORDERS');
+  if (teamCmd.kind === 'TEAM_ORDERS') {
+    assert.deepEqual(teamCmd.orderIds, ['NO_LONG_SHOTS']);
+  }
+
+  const playerCmd = parseSituationalInstruction('Não chutar de fora da área', 10, state);
+  assert.ok(playerCmd);
+  assert.equal(playerCmd.trigger, 'OUTSIDE_BOX');
+  assert.equal(playerCmd.action, 'NO_LONG_SHOTS');
+  assert.equal(playerCmd.polarity, 'NEGATIVE');
+
+  // Em jogo: #10 a 22m do gol com espaço normalmente chuta; com NO_LONG_SHOTS não deve arriscar de fora
+  const setup = (withNoLongShots: boolean): SandboxMatchState => {
+    const base = withNoLongShots ? applyTeamOrder(createSandboxMatch(), 'NO_LONG_SHOTS') : createSandboxMatch();
+    return {
+      ...base,
+      paused: false,
+      hasStarted: true,
+      possession: 'HOME',
+      decisionTimer: 0,
+      tackleCooldown: 1,
+      players: base.players.map((p) => {
+        if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 83, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+        if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 91, y: 26 }, vel: { x: 0, y: 0 } };
+        if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 40, y: p.pos.y }, vel: { x: 0, y: 0 } };
+        if (p.side === 'AWAY' && p.role !== 'GK') return { ...p, pos: { x: 96, y: 55 }, vel: { x: 0, y: 0 } };
+        return p;
+      }),
+      ball: {
+        ...base.ball,
+        pos: { x: 84.2, y: PITCH_MID_Y },
+        vel: { x: 0, y: 0 },
+        mode: 'CARRIED',
+        carrierId: 'home_10',
+        lastTouchSide: 'HOME',
+      },
+    };
+  };
+
+  const withoutOrder = stepSandboxMatch(setup(false), 1 / 30, () => 0.5);
+  assert.equal(withoutOrder.ball.isShot, true, 'Expected shot from 22m without NO_LONG_SHOTS');
+
+  const withOrder = stepSandboxMatch(setup(true), 1 / 30, () => 0.5);
+  assert.equal(withOrder.ball.isShot, false, 'Expected NO_LONG_SHOTS to prevent shot from 22m');
+  assert.equal(withOrder.stats.homeShots, 0);
+});
+
+test('multi-player command "meu 10 e meu 11, quando for fazer a pressão, não vai junto, fechem as linhas de passe" parses and applies containment', () => {
+  const base = createSandboxMatch();
+  const phrase = 'Meu 10 e meu 11, quando for fazer a pressão, não vai junto, fechem as linhas de passe';
+
+  const parsed = parseLiveVoiceCommand(phrase, base);
+  assert.equal(parsed.kind, 'PLAYER_RULES');
+  if (parsed.kind !== 'PLAYER_RULES') return;
+
+  assert.deepEqual(parsed.playerNumbers, [10, 11]);
+  assert.equal(parsed.preview.trigger, 'TEAM_PRESSING');
+  assert.equal(parsed.preview.action, 'COVER_PASSING_LANES');
+  assert.equal(parsed.preview.polarity, 'NEGATIVE');
+  assert.equal(parsed.preview.targetPlayerNumber, null);
+
+  // Aplica a regra e reforça até aprender (LEARNED) para #10 e #11
+  let state = applyTeamOrder(base, 'HIGH_PRESS');
+  for (const num of parsed.playerNumbers) {
+    for (let rep = 0; rep < 3; rep++) {
+      const res = applySituationalRule({ ...state, elapsedSec: state.elapsedSec + 4 }, num, parsed.preview);
+      state = res.state;
+    }
+  }
+
+  // Também garante suporte a listas com vírgula e diretivas de setor negativas
+  const multiList = parseLiveVoiceCommand('camisas 7, 9 e 11, não chutem de fora da área', base);
+  assert.equal(multiList.kind, 'PLAYER_RULES');
+  if (multiList.kind === 'PLAYER_RULES') {
+    assert.deepEqual(multiList.playerNumbers, [7, 9, 11]);
+    assert.equal(multiList.preview.action, 'NO_LONG_SHOTS');
+    assert.equal(multiList.preview.polarity, 'NEGATIVE');
+  }
+
+  const sectorCover = parseLiveVoiceCommand('sem a bola, os meias fechem as linhas de passe', base);
+  assert.equal(sectorCover.kind, 'COMPOSITE_TACTIC');
+  if (sectorCover.kind === 'COMPOSITE_TACTIC') {
+    assert.equal(sectorCover.roleDirectives[0]?.targetGroup, 'MIDFIELDERS');
+    assert.equal(sectorCover.roleDirectives[0]?.behavior, 'COVER_PASSING_LANES');
+  }
+
+  // Simula pressão defensiva: #10 e #11 devem fechar linha de passe (não dar bote junto com #9)
+  const defendingState: SandboxMatchState = {
+    ...state,
+    paused: false,
+    hasStarted: true,
+    possession: 'AWAY',
+    decisionTimer: 1,
+    tackleCooldown: 1,
+    players: state.players.map((p) => {
+      if (p.side === 'AWAY' && p.number === 5) return { ...p, pos: { x: 60, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 8) return { ...p, pos: { x: 52, y: 20 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 7) return { ...p, pos: { x: 54, y: 48 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 58, y: 28 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 11) return { ...p, pos: { x: 59, y: 40 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 62, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 8) return { ...p, pos: { x: 50, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+    ball: {
+      ...state.ball,
+      pos: { x: 58.8, y: PITCH_MID_Y },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'away_5',
+      lastTouchSide: 'AWAY',
+    },
+  };
+
+  const stepped = stepSandboxMatch(defendingState, 1 / 30, () => 0.5);
+  const p10 = stepped.players.find((p) => p.id === 'home_10')!;
+  const p11 = stepped.players.find((p) => p.id === 'home_11')!;
+  assert.equal(p10.activeRuleHint, 'Fechando passe');
+  assert.equal(p11.activeRuleHint, 'Fechando passe');
+});
+
+test('Bloco 2: ground pass is intercepted by volante in lane while lofted pass (z > 1.85m) flies cleanly over him', () => {
+  const buildPassScenario = (z: number, vz: number, trajectoryKind: 'GROUND' | 'LOFTED'): SandboxMatchState => {
+    const base = createSandboxMatch(0);
+    return {
+      ...base,
+      paused: false,
+      hasStarted: true,
+      possession: 'HOME',
+      tackleCooldown: 0,
+      decisionTimer: 1,
+      players: base.players.map((p) => {
+        if (p.side === 'HOME' && p.number === 6) return { ...p, pos: { x: 40, y: 34 }, vel: { x: 0, y: 0 } };
+        if (p.side === 'HOME' && p.number === 7) return { ...p, pos: { x: 70, y: 34 }, vel: { x: 0, y: 0 } };
+        if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 25, y: p.pos.y }, vel: { x: 0, y: 0 } };
+        // Volante adversário exatamente na linha do passe em x=52, y=34
+        if (p.side === 'AWAY' && p.number === 5) return { ...p, pos: { x: 52, y: 34 }, vel: { x: 0, y: 0 } };
+        if (p.side === 'AWAY' && p.role !== 'GK') return { ...p, pos: { x: 88, y: p.pos.y }, vel: { x: 0, y: 0 } };
+        return p;
+      }),
+      ball: {
+        ...base.ball,
+        pos: { x: 50.8, y: 34 },
+        vel: { x: 18, y: 0 },
+        z,
+        vz,
+        trajectoryKind,
+        mode: 'IN_FLIGHT',
+        carrierId: null,
+        passTargetId: 'home_7',
+        lastTouchSide: 'HOME',
+        isShot: false,
+      },
+    };
+  };
+
+  // Passe rasteiro (z=0): volante #5 deve interceptar
+  let groundState = buildPassScenario(0, 0, 'GROUND');
+  for (let i = 0; i < 6; i++) {
+    groundState = stepSandboxMatch(groundState, 1 / 30, () => 0.15);
+  }
+  assert.equal(groundState.ball.lastTouchSide, 'AWAY', 'Expected volante #5 to intercept low ground pass');
+
+  // Passe alto / virada (z=2.8m, vz=4.0): deve passar por cima do volante #5 sem interceptação
+  let loftedState = buildPassScenario(2.8, 4.0, 'LOFTED');
+  for (let i = 0; i < 6; i++) {
+    loftedState = stepSandboxMatch(loftedState, 1 / 30, () => 0.15);
+  }
+  assert.equal(loftedState.ball.lastTouchSide, 'HOME', 'Expected high lofted pass to clear intermediate volante');
+  assert.ok(loftedState.ball.pos.x > 53.5, `Expected lofted ball to travel past x=52, got ${loftedState.ball.pos.x.toFixed(1)}`);
+  assert.ok(loftedState.ball.z > 1.85, `Expected lofted ball still airborne over marker, got z=${loftedState.ball.z.toFixed(2)}`);
+});
+
+test('Bloco 1: set pieces handle intermediate free kick with wall/cross, corner kick on defender endline touch, and throw-in with pause', () => {
+  // 1) Falta na intermediária lateral (~36m do gol) -> barreira de 2 + cruzamento aéreo na área
+  const fkBase = createSandboxMatch(0);
+  let fkState: SandboxMatchState = {
+    ...fkBase,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    tackleCooldown: 0,
+    decisionTimer: 1,
+    players: fkBase.players.map((p) => {
+      if (p.side === 'HOME' && p.number === 11) return { ...p, pos: { x: 74, y: 12 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 2) return { ...p, pos: { x: 75, y: 12.2 }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+    ball: {
+      ...fkBase.ball,
+      pos: { x: 75.1, y: 12 },
+      mode: 'CARRIED',
+      carrierId: 'home_11',
+      lastTouchSide: 'HOME',
+    },
+  };
+  fkState = stepSandboxMatch(fkState, 1 / 30, () => 0.01);
+  assert.equal(fkState.pendingRestart?.kind, 'FREE_KICK');
+  if (fkState.pendingRestart?.kind === 'FREE_KICK') {
+    assert.equal(fkState.pendingRestart.decision, 'CROSS');
+    assert.equal(fkState.wallSpots.length, 2);
+  }
+  assert.ok(fkState.restartTimer >= 1.2);
+  for (let i = 0; i < 60 && fkState.pendingRestart; i++) {
+    fkState = stepSandboxMatch(fkState, 1 / 30, () => 0.4);
+  }
+  assert.equal(fkState.pendingRestart, null);
+  assert.equal(fkState.ball.mode, 'IN_FLIGHT');
+  assert.equal(fkState.ball.trajectoryKind, 'CROSS');
+  assert.ok(fkState.ball.vz > 6, `Expected lofted free-kick cross vz > 6, got ${fkState.ball.vz}`);
+
+  // 2) Bola tocada por defensor saindo pela linha de fundo fora do gol -> ESCANTEIO com pausa e cruzamento
+  const cornerBase = createSandboxMatch(0);
+  let cornerState: SandboxMatchState = {
+    ...cornerBase,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    ball: {
+      ...cornerBase.ball,
+      pos: { x: 104.2, y: 18 },
+      vel: { x: 18, y: -4 },
+      z: 0.4,
+      vz: 1.0,
+      mode: 'LOOSE',
+      carrierId: null,
+      lastTouchSide: 'AWAY',
+    },
+  };
+  cornerState = stepSandboxMatch(cornerState, 1 / 30, () => 0.5);
+  assert.equal(cornerState.pendingRestart?.kind, 'CORNER');
+  assert.equal(cornerState.stats.homeCorners, 1);
+  assert.equal(cornerState.eventBanner?.kind, 'CORNER');
+  for (let i = 0; i < 55 && cornerState.pendingRestart; i++) {
+    cornerState = stepSandboxMatch(cornerState, 1 / 30, () => 0.5);
+  }
+  assert.equal(cornerState.pendingRestart, null);
+  assert.equal(cornerState.ball.mode, 'IN_FLIGHT');
+  assert.equal(cornerState.ball.offsideFlagged, false);
+
+  // 3) Bola saindo pela linha lateral -> LATERAL com pausa e cobrança sem impedimento
+  const throwBase = createSandboxMatch(0);
+  let throwState: SandboxMatchState = {
+    ...throwBase,
+    paused: false,
+    hasStarted: true,
+    possession: 'AWAY',
+    ball: {
+      ...throwBase.ball,
+      pos: { x: 58, y: 0.8 },
+      vel: { x: 2, y: -15 },
+      mode: 'LOOSE',
+      carrierId: null,
+      lastTouchSide: 'AWAY',
+    },
+  };
+  throwState = stepSandboxMatch(throwState, 1 / 30, () => 0.5);
+  assert.equal(throwState.pendingRestart?.kind, 'THROW_IN');
+  assert.equal(throwState.stats.homeThrowIns, 1);
+  assert.equal(throwState.eventBanner?.kind, 'THROW_IN');
+  for (let i = 0; i < 40 && throwState.pendingRestart; i++) {
+    throwState = stepSandboxMatch(throwState, 1 / 30, () => 0.5);
+  }
+  assert.equal(throwState.pendingRestart, null);
+  assert.equal(throwState.ball.mode, 'IN_FLIGHT');
+  assert.equal(throwState.ball.offsideFlagged, false);
+});
+
+test('Bloco 3: all 5 opponent blocks stay compact outside own penalty box at midfield and autonomous runs vary naturally', () => {
+  // 1) Quando HOME tem a bola no meio-campo (x=52), a linha defensiva de todos os 5 rivais fica fora da própria área (< 87.5m)
+  for (let oppIdx = 0; oppIdx < 5; oppIdx++) {
+    const state = createSandboxMatch(oppIdx);
+    const defenders = state.players.filter(
+      (p) => p.side === 'AWAY' && ['ZAG', 'LD', 'LE', 'ALD', 'ALE'].includes(p.role)
+    );
+    const anchors = defenders.map((d) =>
+      computeBaseAnchor(d, { x: 52, y: PITCH_MID_Y }, 'HOME', state.opponentTeamOrders, state.opponentRoleDirectives)
+    );
+    const avgDefX = anchors.reduce((sum, a) => sum + a.x, 0) / anchors.length;
+    assert.ok(
+      avgDefX < 87.5,
+      `Opponent #${oppIdx} (${state.opponent.shortName}) backline trapped too deep inside box at midfield: avgX=${avgDefX.toFixed(1)}`
+    );
+  }
+
+  // 2) Gatilhos aprendidos com rng variam organicamente (não disparam 100% roboticamente nem no mesmo pixel)
+  let base = { ...createSandboxMatch(), paused: false, hasStarted: true };
+  for (let i = 0; i < 3; i++) {
+    const cmd = inferCommandFromDrag(base, 11, { x: 80, y: 21 })!;
+    base = { ...applyTacticalCommand(base, cmd).state, elapsedSec: base.elapsedSec + 1.0 };
+  }
+  const probeState: SandboxMatchState = {
+    ...base,
+    possession: 'HOME',
+    players: base.players.map((p) =>
+      p.side === 'HOME' && p.number === 11
+        ? { ...p, pos: { x: 52, y: 10 }, activeOrder: null, memoryCooldown: 0 }
+        : p
+    ),
+  };
+  const p11 = probeState.players.find((p) => p.id === 'home_11')!;
+  let triggeredCount = 0;
+  const distinctTargets = new Set<string>();
+  const rng = makeRng(777);
+  for (let k = 0; k < 40; k++) {
+    const order = findTriggeredInstruction(p11, probeState, rng);
+    if (order) {
+      triggeredCount += 1;
+      distinctTargets.add(`${order.target.x.toFixed(1)},${order.target.y.toFixed(1)}`);
+      assert.ok((order.arrowTimer ?? 0) > 0 && (order.arrowTimer ?? 0) <= 1.2);
+    }
+  }
+  assert.ok(triggeredCount > 10 && triggeredCount < 40, `Expected probabilistic trigger (11..39/40), got ${triggeredCount}`);
+  assert.ok(distinctTargets.size >= 5, `Expected organic target variation across triggers, got ${distinctTargets.size} unique targets`);
+});
+
+

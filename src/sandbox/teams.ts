@@ -440,12 +440,14 @@ export function computeBaseAnchor(
     baseX = clamp(ballPos.x + 3.5, 46, 75);
     baseY = clamp(9 + (ballPos.y - PITCH_MID_Y) * 0.08, 5.5, 13);
   } else {
-    const attackPush = ownSideDepth >= 58 ? 8.5 : ownSideDepth >= 40 ? 6.5 : 5;
-    const defRetreat = ownSideDepth >= 58 ? 14.5 : ownSideDepth >= 38 ? 10 : 5.5;
+    // Linhas de defesa e meio sobem juntas no ataque e comprimem de forma coesa sem a bola
+    const attackPush = ownSideDepth >= 58 ? 8.5 : ownSideDepth >= 38 ? 10.5 : 11.5;
+    const defRetreat = ownSideDepth >= 58 ? 13.5 : ownSideDepth >= 38 ? 7.5 : 3.5;
     baseX = attacking ? hx + attackDir * attackPush : hx - attackDir * defRetreat;
     baseY = hy;
   }
 
+  let hasLowBlockOrder = false;
   for (const order of activeTeamOrders) {
     const compliance =
       player.attributes.tacticalIQ >= 50 || order.repetitions >= 2 ? 1.0 : 0.7;
@@ -455,6 +457,7 @@ export function computeBaseAnchor(
         baseX += attackDir * TRACKING_CALIBRATION.highPressPushM * compliance;
         break;
       case 'LOW_BLOCK':
+        hasLowBlockOrder = true;
         baseX -= attackDir * TRACKING_CALIBRATION.lowBlockRetreatM * compliance;
         baseY += (PITCH_MID_Y - baseY) * TRACKING_CALIBRATION.lowBlockNarrowFactor * compliance;
         break;
@@ -462,9 +465,10 @@ export function computeBaseAnchor(
         baseX += attackDir * 15 * compliance;
         break;
       case 'PROTECT_BOX':
-        baseX -= attackDir * 10 * compliance;
+        hasLowBlockOrder = true;
+        baseX -= attackDir * 9 * compliance;
         if (['ZAG', 'LD', 'LE', 'VOL', 'ALD', 'ALE'].includes(player.role)) {
-          baseX = isHome ? Math.min(baseX, 36) : Math.max(baseX, PITCH_WIDTH - 36);
+          baseX = isHome ? Math.min(baseX, 38) : Math.max(baseX, PITCH_WIDTH - 38);
         }
         break;
       case 'COMPACT_CENTER':
@@ -548,10 +552,13 @@ export function computeBaseAnchor(
         break;
       }
       case 'TRACK_BACK_DEFENSE': {
-        baseX -= attackDir * 12 * compliance;
+        baseX -= attackDir * 8.5 * compliance;
         baseY += (hy - baseY) * 0.35 * compliance;
         break;
       }
+      case 'COVER_PASSING_LANES':
+      case 'NO_LONG_SHOTS':
+        break;
     }
   }
 
@@ -562,8 +569,30 @@ export function computeBaseAnchor(
     };
   }
 
+  let finalX = clamp(baseX + shiftX, 6.5, PITCH_WIDTH - 6.5);
+  const finalY = clamp(baseY + shiftY, 4.5, PITCH_HEIGHT - 4.5);
+
+  // Evita empilhamento dentro da própria área quando a bola está longe do gol defendido
+  const ballDistToOwnGoal = isHome ? ballPos.x : PITCH_WIDTH - ballPos.x;
+  const playerDistToOwnGoal = isHome ? finalX : PITCH_WIDTH - finalX;
+  const isBackline = ['ZAG', 'LD', 'LE', 'ALD', 'ALE'].includes(player.role);
+  const isMidfield = ['VOL', 'MC', 'MEI', 'ME', 'MD'].includes(player.role);
+
+  const minBacklineDist = hasLowBlockOrder
+    ? clamp(ballDistToOwnGoal * 0.34, 12.0, 26.0)
+    : clamp(ballDistToOwnGoal * 0.44, 14.5, 38.0);
+  const minMidfieldDist = hasLowBlockOrder
+    ? clamp(minBacklineDist + 6.5, 18.0, 35.0)
+    : clamp(minBacklineDist + 9.0, 23.5, 48.0);
+
+  if (isBackline && playerDistToOwnGoal < minBacklineDist) {
+    finalX = isHome ? minBacklineDist : PITCH_WIDTH - minBacklineDist;
+  } else if (isMidfield && playerDistToOwnGoal < minMidfieldDist) {
+    finalX = isHome ? minMidfieldDist : PITCH_WIDTH - minMidfieldDist;
+  }
+
   return {
-    x: clamp(baseX + shiftX, 4.5, PITCH_WIDTH - 4.5),
-    y: clamp(baseY + shiftY, 4.5, PITCH_HEIGHT - 4.5),
+    x: clamp(finalX, 6.5, PITCH_WIDTH - 6.5),
+    y: finalY,
   };
 }

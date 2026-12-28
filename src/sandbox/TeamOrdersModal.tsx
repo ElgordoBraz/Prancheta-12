@@ -8,6 +8,7 @@ import {
 } from './teamOrders';
 import {
   ActiveTeamOrder,
+  ParsedRulePreview,
   RoleDirective,
   RoleDirectiveDraft,
   SandboxMatchState,
@@ -21,6 +22,7 @@ export interface TeamOrdersModalProps {
   roleDirectives: RoleDirective[];
   onToggleOrder: (orderId: TeamOrderId) => void;
   onApplyComposite: (teamOrders: TeamOrderId[], directives: RoleDirectiveDraft[]) => void;
+  onApplyPlayerRules?: (playerNumbers: number[], preview: ParsedRulePreview) => void;
   onRemoveDirective: (directiveId: string) => void;
   onClearAll: () => void;
   onClearAllDirectives: () => void;
@@ -33,6 +35,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
   roleDirectives,
   onToggleOrder,
   onApplyComposite,
+  onApplyPlayerRules,
   onRemoveDirective,
   onClearAll,
   onClearAllDirectives,
@@ -53,6 +56,16 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
       setFeedback(`✓ Aplicado: ${parsed.labels.join(' + ')}`);
       return true;
     }
+    if (parsed.kind === 'PLAYER_RULES' && onApplyPlayerRules) {
+      onApplyPlayerRules(parsed.playerNumbers, parsed.preview);
+      setFeedback(`✓ Aplicado para #${parsed.playerNumbers.join(', #')}: ${parsed.preview.summaryLabel}`);
+      return true;
+    }
+    if (parsed.kind === 'PLAYER_RULE' && onApplyPlayerRules) {
+      onApplyPlayerRules([parsed.playerNumber], parsed.preview);
+      setFeedback(`✓ Aplicado para #${parsed.playerNumber}: ${parsed.preview.summaryLabel}`);
+      return true;
+    }
     if (parsed.kind === 'CLEAR_TEAM_ORDERS') {
       onClearAll();
       onClearAllDirectives();
@@ -60,7 +73,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
       return true;
     }
     setFeedback(
-      `Não entendi exatamente "${raw}" — tente ex.: "quando atacar, os laterais subam como pontas e os pontas cortem para dentro".`
+      `Não entendi exatamente "${raw}" — tente ex.: "não chutar de fora da área" ou "meu 10 e meu 11, fechem as linhas de passe".`
     );
     return false;
   };
@@ -76,9 +89,12 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
   const parsedPreview = useMemo(() => {
     if (inputText.trim().length < 3) return null;
     const res = parseLiveVoiceCommand(inputText, state);
-    if (res.kind === 'UNRECOGNIZED' || res.kind === 'PLAYER_RULE') return null;
+    if (res.kind === 'UNRECOGNIZED') return null;
+    if ((res.kind === 'PLAYER_RULE' || res.kind === 'PLAYER_RULES') && !onApplyPlayerRules) {
+      return null;
+    }
     return res;
-  }, [inputText, state]);
+  }, [inputText, state, onApplyPlayerRules]);
 
   const activeIds = useMemo(
     () => new Set(activeOrders.map((o) => o.id)),
@@ -166,7 +182,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                     handleApplyText();
                   }
                 }}
-                placeholder='Ex.: "no ataque, os laterais subam como pontas e os pontas cortem para dentro"...'
+                placeholder='Ex.: "não chutar de fora da área" ou "meu 10 e meu 11 fechem as linhas de passe"...'
                 className="flex-1 rounded-xl bg-[#09120E] border border-[#243B31] focus:border-emerald-400/70 focus:outline-none px-3 py-2 text-xs text-[#EDF3EF] placeholder:text-[#5B7669]"
               />
               <button
@@ -202,6 +218,18 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                   <div className="pl-4">
                     Time todo → {parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ')}
                   </div>
+                )}
+                {parsedPreview.kind === 'PLAYER_RULE' && (
+                  <div className="pl-4">
+                    #{parsedPreview.playerNumber} → {parsedPreview.preview.summaryLabel}
+                  </div>
+                )}
+                {parsedPreview.kind === 'PLAYER_RULES' && (
+                  <ul className="space-y-0.5 pl-4 list-disc">
+                    {parsedPreview.labels.map((label, idx) => (
+                      <li key={idx}>{label}</li>
+                    ))}
+                  </ul>
                 )}
               </div>
             )}

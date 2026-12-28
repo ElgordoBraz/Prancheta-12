@@ -66,6 +66,8 @@ const BEHAVIOR_SHORT: Record<RoleDirectiveBehavior, string> = {
   RUN_IN_BEHIND_GROUP: '⚡ Costas',
   PRESS_HIGH_GROUP: '▲ Pressão',
   TRACK_BACK_DEFENSE: '▼ Recompor',
+  COVER_PASSING_LANES: '⊘ Linhas de passe',
+  NO_LONG_SHOTS: '✕ Sem chute de fora',
 };
 
 const BEHAVIOR_DESC: Record<RoleDirectiveBehavior, string> = {
@@ -79,6 +81,8 @@ const BEHAVIOR_DESC: Record<RoleDirectiveBehavior, string> = {
   RUN_IN_BEHIND_GROUP: 'atacar em profundidade nas costas da zaga',
   PRESS_HIGH_GROUP: 'pressionar alto a saída de bola rival',
   TRACK_BACK_DEFENSE: 'voltar para recompor e ajudar na marcação',
+  COVER_PASSING_LANES: 'não dar bote junto e fechar as linhas de passe',
+  NO_LONG_SHOTS: 'evitar chutes de fora da área e buscar melhor passe',
 };
 
 const PHASE_TAG: Record<DirectivePhase, string> = {
@@ -236,6 +240,45 @@ function classifyBehavior(
     )
   ) {
     return { behavior: 'DROP_BETWEEN_CBS', phase: explicitPhase ?? 'ATTACK' };
+  }
+
+  if (
+    has(
+      'nao chuta',
+      'nao chutar',
+      'nao chutem',
+      'evita chutar',
+      'evitem chutar',
+      'evitar chute',
+      'sem chute de fora',
+      'nao arriscar de fora',
+      'nao arrisquem de fora',
+      'nao bater de fora',
+      'nao batam de fora'
+    )
+  ) {
+    return { behavior: 'NO_LONG_SHOTS', phase: explicitPhase ?? 'ATTACK' };
+  }
+
+  if (
+    has(
+      'linha de passe',
+      'linhas de passe',
+      'fechar passe',
+      'fechem passe',
+      'fechem o passe',
+      'fecha o passe',
+      'cortar linha',
+      'cortem linha',
+      'tapar linha',
+      'nao vai junto',
+      'nao vao junto',
+      'nao va junto',
+      'nao dar bote',
+      'nao deem bote'
+    )
+  ) {
+    return { behavior: 'COVER_PASSING_LANES', phase: explicitPhase ?? 'DEFENSE' };
   }
 
   if (
