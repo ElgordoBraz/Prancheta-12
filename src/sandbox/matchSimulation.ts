@@ -1,3 +1,4 @@
+import { DECISION_CALIBRATION, OFFBALL_RUN_TRIGGERS } from './calibration';
 import {
   buildOpponentActiveOrders,
   buildOpponentRoleDirectives,
@@ -407,9 +408,16 @@ function chooseCarrierAction(
   }
 
   // Cruzamento da linha de fundo quando um jogador aberto (ou lateral em ultrapassagem) chega perto da área rival
-  const crossDist = carrierOverlap ? 28 : 26;
+  const crossDist = carrierOverlap
+    ? DECISION_CALIBRATION.finalThirdCrossOverlapDistM
+    : DECISION_CALIBRATION.finalThirdCrossDistM;
   const inCrossZone =
-    carrierOnWing && distToGoal < crossDist && (teamWidePlay || carrierOverlap || nearestOppDist < 7.5 || rng() < 0.65);
+    carrierOnWing &&
+    distToGoal < crossDist &&
+    (teamWidePlay ||
+      carrierOverlap ||
+      nearestOppDist < 7.5 ||
+      rng() < DECISION_CALIBRATION.finalThirdCrossProb);
   if (inCrossZone && carrier.role !== 'GK') {
     const boxTargets = teammates
       .filter(
@@ -437,13 +445,21 @@ function chooseCarrierAction(
     }
   }
 
-  // 1. Finalização na área ou zona perigosa
+  // 1. Finalização na área ou zona perigosa (calibrado pela distribuição real P75–P85 StatsBomb)
   const yDistFromCenter = Math.abs(carrier.pos.y - PITCH_MID_Y);
-  const shootRange = shootRule || teamAllOutAttack ? 35 : 24.5;
-  const shootWidth = shootRule || teamAllOutAttack ? 20 : 16.5;
+  const shootRange =
+    shootRule || teamAllOutAttack
+      ? DECISION_CALIBRATION.shootRangeAggressiveM
+      : DECISION_CALIBRATION.shootRangeM;
+  const shootWidth =
+    shootRule || teamAllOutAttack
+      ? DECISION_CALIBRATION.shootWidthM + 4.5
+      : DECISION_CALIBRATION.shootWidthM;
   const inShootZone =
     ((distToGoal < shootRange && yDistFromCenter < shootWidth) ||
-      (distToGoal < (shootRule ? 39 : 30) && yDistFromCenter < 11.5 && nearestOppDist > 3.8)) &&
+      (distToGoal < (shootRule ? 35 : DECISION_CALIBRATION.longShotOpenRangeM) &&
+        yDistFromCenter < 11.5 &&
+        nearestOppDist > 3.8)) &&
     !((teamWidePlay || carrierOverlap) && carrierOnWing && distToGoal > 14);
 
   if (inShootZone && carrier.role !== 'GK') {
@@ -520,15 +536,24 @@ function chooseCarrierAction(
 
     const openness = clamp(minMateOppDist, 0, 14) * 2.0;
     const channelBonus = isMakingChannelRun ? 40 : 0;
-    const visionBonus = isMakingChannelRun ? (carrier.attributes.passing / 100) * 14 : 0;
+    const visionBonus = isMakingChannelRun
+      ? (carrier.attributes.passing / 100) * DECISION_CALIBRATION.throughBallVisionWeight
+      : 0;
     const firstTimeBonus =
       firstTimeRule && (!firstTimeRule.targetPlayerNumber || firstTimeRule.targetPlayerNumber === mate.number)
         ? firstTimeRule.status === 'LEARNED'
           ? 52
           : 26
         : 0;
-    const shortBonus = teamPossessionShort ? (d <= 25 ? 16 : d > 32 ? -20 : 0) : 0;
-    const counterBonus = teamFastCounter && progress > 10 ? 18 : 0;
+    const shortBonus = teamPossessionShort
+      ? d <= DECISION_CALIBRATION.shortPassMaxM
+        ? DECISION_CALIBRATION.shortPassBonus
+        : d > 31
+          ? DECISION_CALIBRATION.longPassPenalty
+          : 0
+      : 0;
+    const counterBonus =
+      teamFastCounter && progress > 10 ? DECISION_CALIBRATION.fastCounterVerticalBonus : 0;
 
     // Sinergia tática: ponta invertido abre corredor e prioriza lateral em ultrapassagem no mesmo lado
     const mateOverlapping = hasRoleBehavior(state, mate, 'OVERLAP_AS_WINGER', 'ATTACK');
@@ -547,11 +572,14 @@ function chooseCarrierAction(
       if (mateCentral) widthBonus += teamCompactCenter ? 24 : 16;
       if (mateWide && !mateOverlapping) widthBonus -= 8;
     } else if (centralCongestion >= 2 && mateWide) {
-      widthBonus += 16;
+      widthBonus += DECISION_CALIBRATION.centralCongestionWideBonus;
     }
 
     const forwardBonus = progress * (teamFastCounter ? 1.3 : 1.0);
-    const safetyBonus = nearestOppDist < 4.8 && progress > -10 ? 16 : 0;
+    const safetyBonus =
+      nearestOppDist < 4.8 && progress > -10
+        ? DECISION_CALIBRATION.underPressureSafetyBonus
+        : 0;
     const randomJitter = (rng() - 0.5) * 6;
 
     const score =
@@ -579,7 +607,14 @@ function chooseCarrierAction(
 
   const wantsThroughBall =
     bestTeammate?.activeOrder?.intent === 'RUN_CHANNEL' && bestScore > 12;
-  const passThreshold = dribbleRule && nearestOppDist > 3.6 ? 38 : firstTimeRule ? 10 : teamPossessionShort ? 16 : 21;
+  const passThreshold =
+    dribbleRule && nearestOppDist > 3.6
+      ? 38
+      : firstTimeRule
+        ? 10
+        : teamPossessionShort
+          ? DECISION_CALIBRATION.possessionShortThreshold
+          : DECISION_CALIBRATION.passBaseThreshold;
 
   if (
     bestTeammate &&
@@ -1143,6 +1178,106 @@ export function stepSandboxMatch(
             }
           }
         }
+      }
+    }
+  }
+
+  // Gatilhos automáticos de corrida sem bola (calibrados com SkillCorner Open Data).
+  // Só disparam quando o jogador NÃO tem ordem manual/regra ativa — o técnico sempre tem prioridade!
+  if (carrier && carrier.side === 'HOME') {
+    const distBallToGoal = PITCH_WIDTH - ball.pos.x;
+    const ballYOffset = ball.pos.y - PITCH_MID_Y;
+    const ballWideInFinalThird =
+      distBallToGoal <= OFFBALL_RUN_TRIGGERS.farPostTriggerBallDistToGoalM &&
+      Math.abs(ballYOffset) >= OFFBALL_RUN_TRIGGERS.farPostTriggerBallYOffsetM;
+
+    if (ballWideInFinalThird) {
+      const oppFlankSign = ballYOffset < 0 ? 1 : -1;
+      const farPostRunner = players
+        .filter(
+          (p) =>
+            p.side === 'HOME' &&
+            !p.sentOff &&
+            p.id !== carrier.id &&
+            p.role !== 'GK' &&
+            !p.activeOrder &&
+            p.memoryCooldown <= 0 &&
+            p.attributes.tacticalIQ >= OFFBALL_RUN_TRIGGERS.farPostMinPlayerIQ &&
+            ['PE', 'PD', 'ME', 'MD', 'SA', 'CA', 'MEI'].includes(p.role) &&
+            Math.sign(p.pos.y - PITCH_MID_Y) === oppFlankSign &&
+            p.pos.x >= 48
+        )
+        .sort((a, b) => b.pos.x - a.pos.x)[0];
+
+      if (farPostRunner) {
+        farPostRunner.activeOrder = {
+          instructionId: 'auto_far_post',
+          intent: 'RUN_CHANNEL',
+          phase: 'ATTACK',
+          targetMode: 'BLENDED_TARGET',
+          situationTag: 'ATTACK_CHANNEL_BEHIND_LINE',
+          origin: { ...farPostRunner.pos },
+          target: {
+            x: 91.5,
+            y: PITCH_MID_Y + oppFlankSign * 6.5,
+          },
+          delayRemaining: 0,
+          durationRemaining: OFFBALL_RUN_TRIGGERS.farPostDurationSec,
+          fromMemory: true,
+          status: 'LEARNED',
+        };
+        farPostRunner.memoryCooldown = OFFBALL_RUN_TRIGGERS.farPostCooldownSec;
+        farPostRunner.activeRuleHint = '2ª trave';
+      }
+    }
+
+    const nearestOppToCarrier = players
+      .filter((p) => p.side === 'AWAY' && !p.sentOff && p.role !== 'GK')
+      .reduce((minD, opp) => Math.min(minD, dist(opp.pos, carrier.pos)), Infinity);
+
+    if (nearestOppToCarrier <= OFFBALL_RUN_TRIGGERS.supportTriggerOppDistM) {
+      const supportRunner = players
+        .filter((p) => {
+          if (
+            p.side !== 'HOME' ||
+            p.sentOff ||
+            p.id === carrier.id ||
+            p.role === 'GK' ||
+            p.activeOrder ||
+            p.memoryCooldown > 0 ||
+            p.attributes.tacticalIQ < OFFBALL_RUN_TRIGGERS.supportMinPlayerIQ ||
+            !['VOL', 'MC', 'MEI', 'ME', 'MD'].includes(p.role)
+          ) {
+            return false;
+          }
+          const d = dist(p.pos, carrier.pos);
+          return d >= OFFBALL_RUN_TRIGGERS.supportMinPlayerDistM && d <= OFFBALL_RUN_TRIGGERS.supportMaxPlayerDistM;
+        })
+        .sort((a, b) => dist(a.pos, carrier.pos) - dist(b.pos, carrier.pos))[0];
+
+      if (supportRunner) {
+        const dir = normalize({
+          x: carrier.pos.x - supportRunner.pos.x,
+          y: carrier.pos.y - supportRunner.pos.y,
+        });
+        supportRunner.activeOrder = {
+          instructionId: 'auto_support_drop',
+          intent: 'DROP_SHORT',
+          phase: 'ATTACK',
+          targetMode: 'RELATIVE_TO_BALL',
+          situationTag: 'SUPPORT_CARRIER_SHORT',
+          origin: { ...supportRunner.pos },
+          target: {
+            x: clamp(carrier.pos.x - dir.x * 8.5, 10, PITCH_WIDTH - 10),
+            y: clamp(carrier.pos.y - dir.y * 8.5, 8, PITCH_HEIGHT - 8),
+          },
+          delayRemaining: 0,
+          durationRemaining: OFFBALL_RUN_TRIGGERS.supportDurationSec,
+          fromMemory: true,
+          status: 'LEARNED',
+        };
+        supportRunner.memoryCooldown = OFFBALL_RUN_TRIGGERS.supportCooldownSec;
+        supportRunner.activeRuleHint = 'Apoio curto';
       }
     }
   }

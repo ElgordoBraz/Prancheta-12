@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  CALIBRATION_META,
+  DECISION_CALIBRATION,
+  OFFBALL_RUN_TRIGGERS,
+  TRACKING_CALIBRATION,
+} from './calibration';
 import { applyFormationPreset, movePlayerFormationPos } from './formations';
 import {
   computeOffsideLineX,
@@ -1017,4 +1023,114 @@ test('full 2-minute simulations against 3-5-2 and 4-4-1-1 finish cleanly within 
     assert.equal(state.finished, true);
     assert.equal(state.remainingSec, 0);
   }
+});
+
+test('calibration constants from Metrica, SkillCorner, and StatsBomb stay within valid physical bounds', () => {
+  assert.ok(CALIBRATION_META.metricaFrames > 10000);
+  assert.ok(CALIBRATION_META.skillCornerOffBallRuns > 500);
+  assert.ok(CALIBRATION_META.statsBombPasses > 2000);
+
+  assert.ok(TRACKING_CALIBRATION.ballShiftXAttack > 0.25 && TRACKING_CALIBRATION.ballShiftXAttack < 0.65);
+  assert.ok(TRACKING_CALIBRATION.ballShiftXDefense >= TRACKING_CALIBRATION.ballShiftXAttack);
+  assert.ok(TRACKING_CALIBRATION.wideWidthP75M > TRACKING_CALIBRATION.compactWidthP25M);
+
+  assert.ok(DECISION_CALIBRATION.shootRangeM >= 18 && DECISION_CALIBRATION.shootRangeM <= 27);
+  assert.ok(DECISION_CALIBRATION.finalThirdCrossProb >= 0.45 && DECISION_CALIBRATION.finalThirdCrossProb <= 0.9);
+  assert.ok(DECISION_CALIBRATION.shortPassMaxM >= 18 && DECISION_CALIBRATION.shortPassMaxM <= 28);
+  assert.ok(OFFBALL_RUN_TRIGGERS.farPostCooldownSec > 3 && OFFBALL_RUN_TRIGGERS.supportCooldownSec > 3);
+});
+
+test('SkillCorner far-post trigger fires when ball is wide in final third without overwriting manual orders', () => {
+  const base = createSandboxMatch();
+  const players = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 11) {
+      return { ...p, pos: { x: 80, y: 8 }, vel: { x: 0, y: 0 }, memoryCooldown: 0 };
+    }
+    if (p.side === 'HOME' && p.number === 7) {
+      return { ...p, pos: { x: 64, y: 56 }, vel: { x: 0, y: 0 }, activeOrder: null, memoryCooldown: 0 };
+    }
+    if (p.side === 'HOME' && p.role !== 'GK') {
+      return { ...p, pos: { x: 35, y: p.pos.y }, vel: { x: 0, y: 0 }, memoryCooldown: 5 };
+    }
+    if (p.side === 'AWAY' && p.role !== 'GK') {
+      return { ...p, pos: { x: 92, y: 20 }, vel: { x: 0, y: 0 } };
+    }
+    return p;
+  });
+
+  const state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    decisionTimer: 1,
+    tackleCooldown: 1,
+    players,
+    ball: {
+      ...base.ball,
+      pos: { x: 81.2, y: 8 },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_11',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  const afterAuto = stepSandboxMatch(state, 1 / 30, () => 0.5);
+  const p7Auto = afterAuto.players.find((p) => p.id === 'home_7')!;
+  assert.ok(p7Auto.activeOrder, 'Expected opposite winger #7 to trigger automatic far-post run');
+  assert.equal(p7Auto.activeOrder!.instructionId, 'auto_far_post');
+  assert.equal(p7Auto.activeRuleHint, '2ª trave');
+  assert.ok(p7Auto.activeOrder!.target.x > 88);
+
+  // Ordem manual do técnico NÃO pode ser sobrescrita pelo gatilho automático
+  const withManual: SandboxMatchState = {
+    ...state,
+    players: players.map((p) =>
+      p.id === 'home_7'
+        ? {
+            ...p,
+            activeOrder: {
+              instructionId: 'manual_order',
+              intent: 'HOLD_POSITION',
+              phase: 'ATTACK',
+              targetMode: 'BLENDED_TARGET',
+              origin: { x: 64, y: 56 },
+              target: { x: 60, y: 56 },
+              delayRemaining: 0,
+              durationRemaining: 4,
+              fromMemory: false,
+              status: 'LEARNED',
+            },
+          }
+        : p
+    ),
+  };
+  const afterManual = stepSandboxMatch(withManual, 1 / 30, () => 0.5);
+  const p7Manual = afterManual.players.find((p) => p.id === 'home_7')!;
+  assert.equal(p7Manual.activeOrder!.instructionId, 'manual_order');
+});
+
+test('calibrated 2-minute match telemetry shows realistic block width and balanced shooting', () => {
+  const rng = makeRng(42);
+  let state: SandboxMatchState = {
+    ...createSandboxMatch(0),
+    paused: false,
+    hasStarted: true,
+  };
+  const widths: number[] = [];
+  let steps = 0;
+  while (!state.finished && steps < 4200) {
+    state = stepSandboxMatch(state, 1 / 30, rng);
+    steps += 1;
+    if (steps % 30 === 0 && !state.pendingRestart) {
+      const ys = state.players
+        .filter((p) => p.side === 'HOME' && !p.sentOff && p.role !== 'GK')
+        .map((p) => p.pos.y);
+      widths.push(Math.max(...ys) - Math.min(...ys));
+    }
+  }
+  const avgWidth = widths.reduce((a, b) => a + b, 0) / Math.max(1, widths.length);
+  assert.ok(avgWidth >= 30 && avgWidth <= 62, `Expected realistic avg HOME block width (30..62m), got ${avgWidth.toFixed(1)}m`);
+  assert.ok(state.stats.homeShots + state.stats.awayShots <= 45, `Too many shots for 2-min match: ${state.stats.homeShots}+${state.stats.awayShots}`);
 });

@@ -1,3 +1,4 @@
+import { TRACKING_CALIBRATION } from './calibration';
 import { FORMATION_PRESETS } from './formations';
 import { createOpponentPlayers, getOpponentProfile } from './opponents';
 import { matchesRoleGroup } from './tacticalVoiceParser';
@@ -399,8 +400,10 @@ export function computeBaseAnchor(
   const attackDir = isHome ? 1 : -1;
   const attacking = possession === player.side;
   const currentPhase = attacking ? 'ATTACK' : 'DEFENSE';
-  const shiftX = (ballPos.x - PITCH_MID_X) * (attacking ? 0.34 : 0.44);
-  const shiftY = (ballPos.y - PITCH_MID_Y) * 0.24;
+  const shiftX =
+    (ballPos.x - PITCH_MID_X) *
+    (attacking ? TRACKING_CALIBRATION.ballShiftXAttack : TRACKING_CALIBRATION.ballShiftXDefense);
+  const shiftY = (ballPos.y - PITCH_MID_Y) * TRACKING_CALIBRATION.ballShiftY;
 
   if (player.role === 'GK') {
     const gkX = isHome ? 4.2 : PITCH_WIDTH - 4.2;
@@ -449,11 +452,11 @@ export function computeBaseAnchor(
 
     switch (order.id) {
       case 'HIGH_PRESS':
-        baseX += attackDir * 11 * compliance;
+        baseX += attackDir * TRACKING_CALIBRATION.highPressPushM * compliance;
         break;
       case 'LOW_BLOCK':
-        baseX -= attackDir * 12 * compliance;
-        baseY += (PITCH_MID_Y - baseY) * 0.14 * compliance;
+        baseX -= attackDir * TRACKING_CALIBRATION.lowBlockRetreatM * compliance;
+        baseY += (PITCH_MID_Y - baseY) * TRACKING_CALIBRATION.lowBlockNarrowFactor * compliance;
         break;
       case 'ALL_OUT_ATTACK':
         baseX += attackDir * 15 * compliance;
@@ -465,12 +468,12 @@ export function computeBaseAnchor(
         }
         break;
       case 'COMPACT_CENTER':
-        baseY += (PITCH_MID_Y - baseY) * 0.28 * compliance;
+        baseY += (PITCH_MID_Y - baseY) * TRACKING_CALIBRATION.compactCenterFactor * compliance;
         break;
       case 'WIDE_PLAY': {
         const offsetFromMid = baseY - PITCH_MID_Y;
         if (Math.abs(offsetFromMid) > 9) {
-          baseY += Math.sign(offsetFromMid) * 8.5 * compliance;
+          baseY += Math.sign(offsetFromMid) * TRACKING_CALIBRATION.widePlayPushM * compliance;
         }
         break;
       }

@@ -1,0 +1,84 @@
+/**
+ * ARQUIVO GERADO AUTOMATICAMENTE POR scripts/calibrate_engine.py
+ *
+ * Resumo dos dados reais analisados (processamento offline, zero peso extra no bundle):
+ * - Metrica Sports Sample Data (Sample_Game_1 & Sample_Game_2, 32891 frames):
+ *     comprimento mediano do bloco = 32.24m
+ *     largura mediana = 40.47m (P25 compacto = 34.99m, P75 aberto = 49.07m)
+ *     distância média entre linhas = 11.51m
+ *     correlação bola→bloco: shiftX = 0.612, shiftY = 0.312
+ * - SkillCorner Open Data (4 jogos, 1989 off-ball runs de 18179 eventos dinâmicos):
+ *     principais corridas = {"run_ahead_of_the_ball": 0.286, "support": 0.157, "coming_short": 0.132, "dropping_off": 0.123, "cross_receiver": 0.086, "behind": 0.085, "pulling_wide": 0.06, "overlap": 0.03, "pulling_half_space": 0.024, "underlap": 0.016}
+ * - Hudl / StatsBomb Open Data (FIFA World Cup 2022, 8 jogos, 8788 passes / 142 chutes):
+ *     passe mediano (meio = 15.59m, final = 11.95m)
+ *     distância de chute (mediana = 15.57m, P75 = 20.57m, P85 = 22.42m)
+ *     taxa de cruzamento no corredor lateral final = 0.107
+ */
+
+export const CALIBRATION_META = {
+  metricaFrames: 32891,
+  metricaBlockLengthM: 32.24,
+  metricaBlockWidthM: 40.47,
+  metricaCompactWidthP25M: 34.99,
+  metricaWideWidthP75M: 49.07,
+  metricaInterLineGapM: 11.51,
+  skillCornerMatches: 4,
+  skillCornerOffBallRuns: 1989,
+  statsBombMatches: 8,
+  statsBombPasses: 8788,
+  statsBombShots: 142,
+  statsBombCrossRateFinalWide: 0.107,
+  statsBombMedianPassMidM: 15.59,
+  statsBombMedianShotDistM: 15.57,
+} as const;
+
+export const TRACKING_CALIBRATION = {
+  ballShiftXAttack: 0.44,
+  ballShiftXDefense: 0.52,
+  ballShiftY: 0.312,
+  lowBlockRetreatM: 12.0,
+  lowBlockNarrowFactor: 0.16,
+  compactCenterFactor: 0.30,
+  widePlayPushM: 8.8,
+  highPressPushM: 11.5,
+  targetBlockLengthM: 32.24,
+  targetBlockWidthM: 40.47,
+  compactWidthP25M: 34.99,
+  wideWidthP75M: 49.07,
+} as const;
+
+export const DECISION_CALIBRATION = {
+  shootRangeM: 22.1,
+  shootRangeAggressiveM: 29.9,
+  shootWidthM: 14.3,
+  longShotOpenRangeM: 26.6,
+  finalThirdCrossDistM: 26.5,
+  finalThirdCrossOverlapDistM: 28.5,
+  finalThirdCrossProb: 0.64,
+  shortPassMaxM: 22.1,
+  shortPassBonus: 17,
+  longPassPenalty: -20,
+  underPressureSafetyBonus: 14.0,
+  throughBallVisionWeight: 13.9,
+  fastCounterVerticalBonus: 18,
+  centralCongestionWideBonus: 17,
+  passBaseThreshold: 20,
+  possessionShortThreshold: 15,
+} as const;
+
+export const OFFBALL_RUN_TRIGGERS = {
+  // Bola aberta no flanco no terço final -> atacante/ponta oposto ataca a segunda trave
+  farPostTriggerBallDistToGoalM: 34,
+  farPostTriggerBallYOffsetM: 15,
+  farPostMinPlayerIQ: 52,
+  farPostDurationSec: 3.1,
+  farPostCooldownSec: 6.6,
+
+  // Portador sob pressão -> meio-campista mais próximo aproxima para dar linha de passe curta
+  supportTriggerOppDistM: 6.2,
+  supportMinPlayerDistM: 9.0,
+  supportMaxPlayerDistM: 24.0,
+  supportMinPlayerIQ: 55,
+  supportDurationSec: 2.3,
+  supportCooldownSec: 5.7,
+} as const;
