@@ -7,6 +7,13 @@ import {
   makeSandboxSubstitution,
   stepSandboxMatch,
 } from './matchSimulation';
+import { OPPONENT_PROFILES } from './opponents';
+import {
+  advanceToNextMatch,
+  createMatchFromMemory,
+  extractBaseLineup,
+  extractClubMemory,
+} from './persistence';
 import { parseSituationalInstruction } from './situationalParser';
 import {
   applySituationalRule,
@@ -16,6 +23,7 @@ import {
   flushQueuedCommands,
   inferCommandFromDrag,
 } from './tacticalCommands';
+import { applyRoleDirective } from './tacticalVoiceParser';
 import {
   applyTeamOrder,
   parseLiveVoiceCommand,
@@ -23,7 +31,7 @@ import {
   parseTeamOrderFromText,
   parseVoiceConfirmation,
 } from './teamOrders';
-import { computeBaseAnchor } from './teams';
+import { computeBaseAnchor, swapStarterAndBench } from './teams';
 import {
   PITCH_HEIGHT,
   PITCH_MID_X,
@@ -791,4 +799,222 @@ test('makeSandboxSubstitution swaps bench specialist into starter slot cleanly',
   assert.equal(subbed.players.some((p) => p.side === 'HOME' && p.number === 11), false);
   assert.equal(subbed.bench.length, base.bench.length - 1);
   assert.equal(subbed.subsUsed, 1);
+});
+
+test('exact user multi-clause voice sentence parses FULLBACKS overlap and WINGERS invert with zero bogus team orders', () => {
+  const state = createSandboxMatch();
+  const phrase =
+    'Eu quero que quando meu time estiver no ataque, os dois laterais subam para apoiar, como se fossem pontas, e os pontas cortem para dentro para dar espaço para os laterais subirem e os pontas apoiarem ali na criação e no ataque na parte central.';
+
+  const res = parseLiveVoiceCommand(phrase, state);
+  assert.equal(res.kind, 'COMPOSITE_TACTIC');
+  if (res.kind === 'COMPOSITE_TACTIC') {
+    assert.deepEqual(res.teamOrders, []);
+    assert.equal(res.roleDirectives.length, 2);
+
+    const fullbacks = res.roleDirectives.find((d) => d.targetGroup === 'FULLBACKS');
+    const wingers = res.roleDirectives.find((d) => d.targetGroup === 'WINGERS');
+    assert.ok(fullbacks, 'Expected FULLBACKS directive');
+    assert.equal(fullbacks!.behavior, 'OVERLAP_AS_WINGER');
+    assert.equal(fullbacks!.phase, 'ATTACK');
+
+    assert.ok(wingers, 'Expected WINGERS directive');
+    assert.equal(wingers!.behavior, 'INVERT_INSIDE');
+    assert.equal(wingers!.phase, 'ATTACK');
+  }
+});
+
+test('multi-clause parser handles defensive mids drop, defensive tracking/pressing, and rejects unrecognized group clauses', () => {
+  const state = createSandboxMatch();
+
+  const dm = parseLiveVoiceCommand('no ataque, o volante desce entre os zagueiros', state);
+  assert.equal(dm.kind, 'COMPOSITE_TACTIC');
+  if (dm.kind === 'COMPOSITE_TACTIC') {
+    assert.equal(dm.roleDirectives[0]?.targetGroup, 'DEFENSIVE_MIDS');
+    assert.equal(dm.roleDirectives[0]?.behavior, 'DROP_BETWEEN_CBS');
+  }
+
+  const def = parseLiveVoiceCommand(
+    'sem a bola, os atacantes pressionam e os pontas voltam pra marcar',
+    state
+  );
+  assert.equal(def.kind, 'COMPOSITE_TACTIC');
+  if (def.kind === 'COMPOSITE_TACTIC') {
+    assert.ok(
+      def.roleDirectives.some(
+        (d) => d.targetGroup === 'STRIKERS' && d.behavior === 'PRESS_HIGH_GROUP' && d.phase === 'DEFENSE'
+      )
+    );
+    assert.ok(
+      def.roleDirectives.some(
+        (d) => d.targetGroup === 'WINGERS' && d.behavior === 'TRACK_BACK_DEFENSE' && d.phase === 'DEFENSE'
+      )
+    );
+  }
+
+  const ambiguous = parseLiveVoiceCommand('os laterais fazem aquela jogada estranha', state);
+  assert.equal(ambiguous.kind, 'UNRECOGNIZED');
+});
+
+test('OVERLAP_AS_WINGER and INVERT_INSIDE measurably reposition #6 LE and #11 PE (overriding default wing behavior)', () => {
+  let state = createSandboxMatch();
+  const parsed = parseLiveVoiceCommand(
+    'no ataque, os laterais subam como pontas e os pontas cortem para dentro',
+    state
+  );
+  assert.equal(parsed.kind, 'COMPOSITE_TACTIC');
+  if (parsed.kind === 'COMPOSITE_TACTIC') {
+    for (const d of parsed.roleDirectives) {
+      state = applyRoleDirective(state, d);
+    }
+  }
+
+  const le = state.players.find((p) => p.side === 'HOME' && p.number === 6)!;
+  const pe = state.players.find((p) => p.side === 'HOME' && p.number === 11)!;
+
+  const baseAnchorLE = computeBaseAnchor(le, { x: PITCH_MID_X, y: PITCH_MID_Y }, 'HOME', [], []);
+  const overlapAnchorLE = computeBaseAnchor(le, { x: PITCH_MID_X, y: PITCH_MID_Y }, 'HOME', [], state.roleDirectives);
+  assert.ok(
+    overlapAnchorLE.x > baseAnchorLE.x + 12,
+    `Expected overlapping #6 LE to push high, got ${overlapAnchorLE.x} vs ${baseAnchorLE.x}`
+  );
+  assert.ok(
+    Math.abs(overlapAnchorLE.y - PITCH_MID_Y) > 20,
+    `Expected overlapping #6 LE wide on flank, got y=${overlapAnchorLE.y}`
+  );
+
+  const baseAnchorPE = computeBaseAnchor(pe, { x: PITCH_MID_X, y: PITCH_MID_Y }, 'HOME', [], []);
+  const invertedAnchorPE = computeBaseAnchor(pe, { x: PITCH_MID_X, y: PITCH_MID_Y }, 'HOME', [], state.roleDirectives);
+  assert.ok(
+    Math.abs(invertedAnchorPE.y - PITCH_MID_Y) < Math.abs(baseAnchorPE.y - PITCH_MID_Y) - 6,
+    `Expected inverted #11 PE to cut inside (override default wing), got y=${invertedAnchorPE.y} vs ${baseAnchorPE.y}`
+  );
+});
+
+test('all 5 opponent profiles have valid >= 4.5m kickoff spacing vs 4-2-3-1 and 4-4-2, and distinct styles', () => {
+  assert.equal(OPPONENT_PROFILES.length, 5);
+
+  for (let oppIdx = 0; oppIdx < OPPONENT_PROFILES.length; oppIdx++) {
+    for (const formation of ['4-2-3-1', '4-4-2'] as const) {
+      const state = applyFormationPreset(createSandboxMatch(oppIdx), formation);
+      let minPair = Infinity;
+      let pairLabel = '';
+      for (let i = 0; i < state.players.length; i++) {
+        for (let j = i + 1; j < state.players.length; j++) {
+          const a = state.players[i];
+          const b = state.players[j];
+          const d = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y);
+          if (d < minPair) {
+            minPair = d;
+            pairLabel = `${a.id}<->${b.id}`;
+          }
+        }
+      }
+      assert.ok(
+        minPair >= 4.5,
+        `Expected >= 4.5m spacing for ${state.opponent.id} (${state.opponent.formation}) vs ${formation}, got ${minPair.toFixed(2)}m (${pairLabel})`
+      );
+    }
+  }
+
+  // Verifica que 3-5-2 (alas + WIDE_PLAY) ataca mais aberto que 4-4-1-1 (compacto + pontas por dentro)
+  const alas = createSandboxMatch(1);
+  const central = createSandboxMatch(2);
+  const avgWidth = (s: SandboxMatchState) => {
+    const outfield = s.players.filter((p) => p.side === 'AWAY' && p.role !== 'GK');
+    return (
+      outfield.reduce((acc, p) => {
+        const anchor = computeBaseAnchor(
+          p,
+          { x: PITCH_MID_X, y: PITCH_MID_Y },
+          'AWAY',
+          s.opponentTeamOrders,
+          s.opponentRoleDirectives
+        );
+        return acc + Math.abs(anchor.y - PITCH_MID_Y);
+      }, 0) / outfield.length
+    );
+  };
+  assert.ok(avgWidth(alas) > avgWidth(central) + 1.5, 'Expected 3-5-2 wider than 4-4-1-1');
+  assert.ok(alas.opponentTeamOrders.some((o) => o.id === 'WIDE_PLAY'));
+  assert.ok(central.opponentTeamOrders.some((o) => o.id === 'COMPACT_CENTER'));
+});
+
+test('club tactical memory persists formation, swapped starter, role directives, learned rules, and rotates rivals', () => {
+  let state = applyFormationPreset(createSandboxMatch(0), '4-4-2');
+  state = movePlayerFormationPos(state, 11, { x: 68, y: 23 });
+  const starter8 = state.players.find((p) => p.side === 'HOME' && p.number === 8)!;
+  const bench15 = state.bench.find((b) => b.number === 15)!;
+  state = swapStarterAndBench(state, starter8.id, bench15.id, true);
+  const baseLineup = extractBaseLineup(state);
+
+  const voice = parseLiveVoiceCommand('no ataque, os laterais subam como pontas e os pontas cortem para dentro', state);
+  assert.equal(voice.kind, 'COMPOSITE_TACTIC');
+  if (voice.kind === 'COMPOSITE_TACTIC') {
+    for (const d of voice.roleDirectives) state = applyRoleDirective(state, d);
+  }
+  state = applyTeamOrder(state, 'HIGH_PRESS');
+
+  const rulePreview = parseSituationalInstruction(
+    'quando o 10 pegar a bola, faz o facão nas costas',
+    7,
+    state
+  )!;
+  state = applySituationalRule(state, 7, rulePreview).state;
+
+  // Simula cartão amarelo e uma substituição em jogo (não deve perder o titular base no próximo jogo)
+  state = {
+    ...state,
+    homeScore: 2,
+    awayScore: 1,
+    finished: true,
+    players: state.players.map((p) =>
+      p.side === 'HOME' && p.number === 5 ? { ...p, yellowCards: 1 } : p
+    ),
+  };
+
+  const memory = extractClubMemory(state, baseLineup);
+  const rehydrated = createMatchFromMemory(memory);
+  assert.equal(rehydrated.homeFormation, '4-4-2');
+  assert.ok(rehydrated.players.some((p) => p.side === 'HOME' && p.number === 15));
+  assert.equal(rehydrated.roleDirectives.length, 2);
+
+  const nextMatch = advanceToNextMatch(state, baseLineup, false);
+  assert.equal(nextMatch.matchNumber, 2);
+  assert.equal(nextMatch.opponentIndex, 1);
+  assert.equal(nextMatch.opponent.formation, '3-5-2');
+  assert.equal(nextMatch.homeFormation, '4-4-2');
+  assert.equal(nextMatch.homeScore, 0);
+  assert.equal(nextMatch.awayScore, 0);
+  assert.equal(nextMatch.subsUsed, 0);
+  assert.equal(nextMatch.matchHistory.length, 1);
+  assert.equal(nextMatch.matchHistory[0].homeScore, 2);
+  assert.equal(nextMatch.matchHistory[0].awayScore, 1);
+  assert.equal(nextMatch.players.find((p) => p.side === 'HOME' && p.number === 5)!.yellowCards, 0);
+  assert.equal(nextMatch.players.find((p) => p.side === 'HOME' && p.number === 11)!.role, 'SA');
+  assert.equal(nextMatch.players.find((p) => p.side === 'HOME' && p.number === 7)!.situationalRules.length, 1);
+  assert.equal(nextMatch.roleDirectives.length, 2);
+  assert.equal(nextMatch.activeTeamOrders.length, 1);
+});
+
+test('full 2-minute simulations against 3-5-2 and 4-4-1-1 finish cleanly within bounds', () => {
+  for (const oppIdx of [1, 2]) {
+    const rng = makeRng(200 + oppIdx);
+    let state: SandboxMatchState = {
+      ...createSandboxMatch(oppIdx),
+      paused: false,
+      hasStarted: true,
+    };
+    let steps = 0;
+    while (!state.finished && steps < 4200) {
+      state = stepSandboxMatch(state, 1 / 30, rng);
+      steps += 1;
+      for (const p of state.players) {
+        assert.ok(Number.isFinite(p.pos.x) && Number.isFinite(p.pos.y));
+        assert.ok(p.pos.x >= 0 && p.pos.x <= PITCH_WIDTH && p.pos.y >= 0 && p.pos.y <= PITCH_HEIGHT);
+      }
+    }
+    assert.equal(state.finished, true);
+    assert.equal(state.remainingSec, 0);
+  }
 });

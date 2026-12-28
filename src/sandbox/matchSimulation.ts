@@ -1,4 +1,10 @@
 import {
+  buildOpponentActiveOrders,
+  buildOpponentRoleDirectives,
+  getOpponentProfile,
+  getOpponentSummary,
+} from './opponents';
+import {
   computeBaseAnchor,
   createInitialBench,
   createInitialPlayers,
@@ -7,8 +13,10 @@ import {
 } from './teams';
 import { isGkExposed1v1, resolveDynamicOrderTarget } from './situationDetector';
 import { findTriggeredInstruction } from './tacticalCommands';
+import { matchesRoleGroup } from './tacticalVoiceParser';
 import {
   BALL_RADIUS,
+  DirectivePhase,
   GOAL_BOTTOM_Y,
   GOAL_TOP_Y,
   MatchEventBanner,
@@ -19,6 +27,7 @@ import {
   PITCH_MID_Y,
   PITCH_WIDTH,
   PLAYER_RADIUS,
+  RoleDirectiveBehavior,
   SANDBOX_MATCH_DURATION_SEC,
   SandboxMatchState,
   SandboxPlayer,
@@ -54,12 +63,35 @@ function playerMaxSpeed(player: SandboxPlayer): number {
   return 4.6 + (player.attributes.speed / 100) * 4.4;
 }
 
-function hasTeamOrder(state: SandboxMatchState, id: TeamOrderId): boolean {
-  return state.activeTeamOrders.some((o) => o.id === id);
+function hasTeamOrder(
+  state: SandboxMatchState,
+  id: TeamOrderId,
+  side: TeamSide = 'HOME'
+): boolean {
+  const list = side === 'HOME' ? state.activeTeamOrders : state.opponentTeamOrders;
+  return list.some((o) => o.id === id);
 }
 
-export function createSandboxMatch(): SandboxMatchState {
-  const players = createInitialPlayers();
+function hasRoleBehavior(
+  state: SandboxMatchState,
+  player: SandboxPlayer,
+  behavior: RoleDirectiveBehavior,
+  phase: DirectivePhase
+): boolean {
+  const list = player.side === 'HOME' ? state.roleDirectives : state.opponentRoleDirectives;
+  return list.some(
+    (d) =>
+      d.behavior === behavior &&
+      (d.phase === 'BOTH' || d.phase === phase) &&
+      matchesRoleGroup(player, d.targetGroup)
+  );
+}
+
+export function createSandboxMatch(opponentIndex = 0): SandboxMatchState {
+  const profile = getOpponentProfile(opponentIndex);
+  const safeIndex =
+    ((Math.floor(opponentIndex) % 5) + 5) % 5;
+  const players = createInitialPlayers(opponentIndex);
   const bench = createInitialBench();
   const home10 = players.find((p) => p.side === 'HOME' && p.number === 10)!;
 
@@ -72,6 +104,13 @@ export function createSandboxMatch(): SandboxMatchState {
     speedMultiplier: 1,
     homeFormation: '4-2-3-1',
     activeTeamOrders: [],
+    roleDirectives: [],
+    matchNumber: 1,
+    opponentIndex: safeIndex,
+    opponent: getOpponentSummary(profile),
+    opponentTeamOrders: buildOpponentActiveOrders(profile),
+    opponentRoleDirectives: buildOpponentRoleDirectives(profile),
+    matchHistory: [],
     possession: 'HOME',
     homeScore: 0,
     awayScore: 0,
@@ -264,11 +303,13 @@ function chooseCarrierAction(
     (p) => p.side === carrier.side && p.id !== carrier.id && !p.sentOff
   );
 
-  const teamPossessionShort = isHome && hasTeamOrder(state, 'POSSESSION_SHORT');
-  const teamFastCounter = isHome && hasTeamOrder(state, 'FAST_COUNTER');
-  const teamAllOutAttack = isHome && hasTeamOrder(state, 'ALL_OUT_ATTACK');
-  const teamWidePlay = isHome && hasTeamOrder(state, 'WIDE_PLAY');
-  const teamCompactCenter = isHome && hasTeamOrder(state, 'COMPACT_CENTER');
+  const teamPossessionShort = hasTeamOrder(state, 'POSSESSION_SHORT', carrier.side);
+  const teamFastCounter = hasTeamOrder(state, 'FAST_COUNTER', carrier.side);
+  const teamAllOutAttack = hasTeamOrder(state, 'ALL_OUT_ATTACK', carrier.side);
+  const teamWidePlay = hasTeamOrder(state, 'WIDE_PLAY', carrier.side);
+  const teamCompactCenter = hasTeamOrder(state, 'COMPACT_CENTER', carrier.side);
+  const carrierOverlap = hasRoleBehavior(state, carrier, 'OVERLAP_AS_WINGER', 'ATTACK');
+  const carrierInverted = hasRoleBehavior(state, carrier, 'INVERT_INSIDE', 'ATTACK');
 
   const offsideLineX = computeOffsideLineX(state.players, carrier.side);
   const carrierOnWing = Math.abs(carrier.pos.y - PITCH_MID_Y) > 16;
@@ -365,9 +406,10 @@ function chooseCarrierAction(
     }
   }
 
-  // Cruzamento da linha de fundo quando um jogador aberto chega perto da área rival
+  // Cruzamento da linha de fundo quando um jogador aberto (ou lateral em ultrapassagem) chega perto da área rival
+  const crossDist = carrierOverlap ? 28 : 26;
   const inCrossZone =
-    carrierOnWing && distToGoal < 26 && (teamWidePlay || nearestOppDist < 7.5 || rng() < 0.65);
+    carrierOnWing && distToGoal < crossDist && (teamWidePlay || carrierOverlap || nearestOppDist < 7.5 || rng() < 0.65);
   if (inCrossZone && carrier.role !== 'GK') {
     const boxTargets = teammates
       .filter(
@@ -402,7 +444,7 @@ function chooseCarrierAction(
   const inShootZone =
     ((distToGoal < shootRange && yDistFromCenter < shootWidth) ||
       (distToGoal < (shootRule ? 39 : 30) && yDistFromCenter < 11.5 && nearestOppDist > 3.8)) &&
-    !(teamWidePlay && carrierOnWing && distToGoal > 14);
+    !((teamWidePlay || carrierOverlap) && carrierOnWing && distToGoal > 14);
 
   if (inShootZone && carrier.role !== 'GK') {
     const gk = opponents.find((p) => p.role === 'GK');
@@ -422,7 +464,7 @@ function chooseCarrierAction(
     };
   }
 
-  // 2. Avaliar passes (com variação real de WIDE_PLAY / COMPACT_CENTER / virada de jogo)
+  // 2. Avaliar passes (com variação real de WIDE_PLAY / COMPACT_CENTER / virada / overlap)
   let bestTeammate: SandboxPlayer | null = null;
   let bestScore = -Infinity;
   let bestPassTarget: Vec2 = carrier.pos;
@@ -488,15 +530,22 @@ function chooseCarrierAction(
     const shortBonus = teamPossessionShort ? (d <= 25 ? 16 : d > 32 ? -20 : 0) : 0;
     const counterBonus = teamFastCounter && progress > 10 ? 18 : 0;
 
+    // Sinergia tática: ponta invertido abre corredor e prioriza lateral em ultrapassagem no mesmo lado
+    const mateOverlapping = hasRoleBehavior(state, mate, 'OVERLAP_AS_WINGER', 'ATTACK');
+    const sameFlank =
+      Math.sign(mate.tacticalHomePos.y - PITCH_MID_Y) ===
+      Math.sign(carrier.tacticalHomePos.y - PITCH_MID_Y);
+    const overlapBonus = carrierInverted && mateOverlapping && sameFlank ? 24 : 0;
+
     // Variação tática real: Jogar por Fora vs Jogar por Dentro vs congestionamento natural
     let widthBonus = 0;
     if (teamWidePlay) {
       if (mateWide) widthBonus += 36;
       if (isSwitch && minMateOppDist > 6) widthBonus += 14;
       if (mateCentral && !isMakingChannelRun) widthBonus -= 12;
-    } else if (teamCompactCenter) {
-      if (mateCentral) widthBonus += 24;
-      if (mateWide) widthBonus -= 8;
+    } else if (teamCompactCenter || carrierInverted) {
+      if (mateCentral) widthBonus += teamCompactCenter ? 24 : 16;
+      if (mateWide && !mateOverlapping) widthBonus -= 8;
     } else if (centralCongestion >= 2 && mateWide) {
       widthBonus += 16;
     }
@@ -512,6 +561,7 @@ function chooseCarrierAction(
       firstTimeBonus +
       shortBonus +
       counterBonus +
+      overlapBonus +
       widthBonus +
       forwardBonus +
       safetyBonus -
@@ -560,13 +610,18 @@ function chooseCarrierAction(
     };
   }
 
-  // 3. Condução (em WIDE_PLAY, pontas avançam pela lateral até a linha de fundo)
+  // 3. Condução (em WIDE_PLAY ou OVERLAP_AS_WINGER, avança pela lateral; em INVERT_INSIDE, fecha ao meio-espaço)
   let steerY = (PITCH_MID_Y - carrier.pos.y) * 0.16;
   let steerX = attackDir * 12;
-  if (teamWidePlay && carrierOnWing && distToGoal > 14) {
+  if ((teamWidePlay || carrierOverlap) && carrierOnWing && distToGoal > 14) {
     const flankY = carrier.pos.y < PITCH_MID_Y ? 8 : PITCH_HEIGHT - 8;
     steerY = (flankY - carrier.pos.y) * 0.55;
     steerX = attackDir * 14;
+  } else if (carrierInverted) {
+    const halfSpaceY =
+      carrier.tacticalHomePos.y < PITCH_MID_Y ? PITCH_MID_Y - 9.5 : PITCH_MID_Y + 9.5;
+    steerY = (halfSpaceY - carrier.pos.y) * 0.55;
+    steerX = attackDir * 11;
   } else if (centralCongestion >= 2 && !carrierOnWing) {
     steerY = carrier.pos.y < PITCH_MID_Y ? -8 : 8;
   }
@@ -581,7 +636,15 @@ function chooseCarrierAction(
   }
   return {
     type: 'CARRY',
-    ruleHint: dribbleRule ? 'Partindo 1×1' : teamWidePlay && carrierOnWing ? 'Linha de fundo' : null,
+    ruleHint: dribbleRule
+      ? 'Partindo 1×1'
+      : carrierOverlap && carrierOnWing
+        ? 'Ultrapassagem'
+        : carrierInverted
+          ? 'Por dentro'
+          : teamWidePlay && carrierOnWing
+            ? 'Linha de fundo'
+            : null,
     target: {
       x: clamp(carrier.pos.x + steerX, 6, PITCH_WIDTH - 6),
       y: clamp(carrier.pos.y + steerY, 6, PITCH_HEIGHT - 6),
@@ -954,9 +1017,10 @@ export function stepSandboxMatch(
   const currentPhase = possession === 'HOME' ? 'ATTACK' : 'DEFENSE';
   const gkExposedNow = isGkExposed1v1(intermediateState);
   const carrier = ball.carrierId ? players.find((p) => p.id === ball.carrierId && !p.sentOff) ?? null : null;
-  const highPressActive = hasTeamOrder(intermediateState, 'HIGH_PRESS');
-  const protectBoxActive = hasTeamOrder(intermediateState, 'PROTECT_BOX');
-  const fastCounterActive = hasTeamOrder(intermediateState, 'FAST_COUNTER');
+  const defendingSideEarly: TeamSide = possession === 'HOME' ? 'AWAY' : 'HOME';
+  const highPressActive = hasTeamOrder(intermediateState, 'HIGH_PRESS', defendingSideEarly);
+  const protectBoxActive = hasTeamOrder(intermediateState, 'PROTECT_BOX', 'HOME');
+  const fastCounterActive = hasTeamOrder(intermediateState, 'FAST_COUNTER', possession);
   const offsideLineHome = computeOffsideLineX(players, 'HOME');
   const offsideLineAway = computeOffsideLineX(players, 'AWAY');
 
@@ -1089,7 +1153,7 @@ export function stepSandboxMatch(
     .sort((a, b) => dist(a.pos, ball.pos) - dist(b.pos, ball.pos));
   const primaryPresserId = sortedDefenders[0]?.id ?? null;
   const secondaryPresserId =
-    defendingSide === 'HOME' && highPressActive ? sortedDefenders[1]?.id ?? null : null;
+    highPressActive ? sortedDefenders[1]?.id ?? null : null;
   const protectCoverId =
     defendingSide === 'HOME' && protectBoxActive && gkExposedNow
       ? sortedDefenders[1]?.id ?? null
@@ -1115,7 +1179,8 @@ export function stepSandboxMatch(
       player,
       ball.pos,
       possession,
-      isHome ? prev.activeTeamOrders : []
+      isHome ? prev.activeTeamOrders : prev.opponentTeamOrders,
+      isHome ? prev.roleDirectives : prev.opponentRoleDirectives
     );
     let speedFactor = 0.88;
 
@@ -1134,13 +1199,19 @@ export function stepSandboxMatch(
     } else if (isCarrier) {
       const dir = isHome ? 1 : -1;
       const isHolding = isHome && player.holdForTargetTimer > 0 && player.activeRuleHint?.startsWith('Segurando');
-      const teamWide = isHome && hasTeamOrder(intermediateState, 'WIDE_PLAY');
+      const teamWide = hasTeamOrder(intermediateState, 'WIDE_PLAY', player.side);
+      const carrierOverlap = hasRoleBehavior(intermediateState, player, 'OVERLAP_AS_WINGER', 'ATTACK');
+      const carrierInverted = hasRoleBehavior(intermediateState, player, 'INVERT_INSIDE', 'ATTACK');
       const onWing = Math.abs(player.pos.y - PITCH_MID_Y) > 16;
 
       let dY = (PITCH_MID_Y - player.pos.y) * 0.25;
-      if (teamWide && onWing && Math.abs((isHome ? PITCH_WIDTH : 0) - player.pos.x) > 14) {
+      if ((teamWide || carrierOverlap) && onWing && Math.abs((isHome ? PITCH_WIDTH : 0) - player.pos.x) > 14) {
         const flankY = player.pos.y < PITCH_MID_Y ? 8 : PITCH_HEIGHT - 8;
         dY = (flankY - player.pos.y) * 0.55;
+      } else if (carrierInverted) {
+        const halfSpaceY =
+          player.tacticalHomePos.y < PITCH_MID_Y ? PITCH_MID_Y - 9.5 : PITCH_MID_Y + 9.5;
+        dY = (halfSpaceY - player.pos.y) * 0.55;
       }
 
       desired = {

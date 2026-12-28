@@ -16,12 +16,25 @@ import {
 } from 'lucide-react';
 import { soundFx } from '../engine/soundFx';
 import { AssistantCoachPrompt } from './AssistantCoachPrompt';
-import { applyFormationPreset } from './formations';
+import {
+  applyFormationPreset,
+} from './formations';
 import {
   createSandboxMatch,
   makeSandboxSubstitution,
   stepSandboxMatch,
 } from './matchSimulation';
+import { getOpponentProfile } from './opponents';
+import {
+  advanceToNextMatch,
+  BaseLineupSnapshot,
+  clearClubMemory,
+  createMatchFromMemory,
+  extractBaseLineup,
+  extractClubMemory,
+  loadClubMemory,
+  saveClubMemory,
+} from './persistence';
 import {
   canvasToPitch,
   computePitchTransform,
@@ -44,6 +57,11 @@ import {
   STATUS_LABELS,
 } from './tacticalCommands';
 import {
+  applyRoleDirective,
+  clearAllRoleDirectives,
+  removeRoleDirective,
+} from './tacticalVoiceParser';
+import {
   applyTeamOrder,
   clearAllTeamOrders,
   LiveVoiceDispatchResult,
@@ -56,6 +74,7 @@ import { swapStarterAndBench } from './teams';
 import {
   FormationId,
   ParsedRulePreview,
+  RoleDirectiveDraft,
   SandboxMatchState,
   TeamOrderId,
   Vec2,
@@ -72,12 +91,19 @@ function formatClock(remainingSec: number): string {
 interface PendingVoicePrompt {
   heardText: string;
   summary: string;
+  items?: string[];
   dispatch: Exclude<LiveVoiceDispatchResult, { kind: 'UNRECOGNIZED' }>;
+}
+
+function loadInitialMatch(): SandboxMatchState {
+  const saved = loadClubMemory();
+  if (saved) return createMatchFromMemory(saved);
+  return createSandboxMatch(0);
 }
 
 export const SandboxArena: React.FC = () => {
   const [screen, setScreen] = useState<'PRE_MATCH' | 'MATCH'>('PRE_MATCH');
-  const [match, setMatch] = useState<SandboxMatchState>(() => createSandboxMatch());
+  const [match, setMatch] = useState<SandboxMatchState>(() => loadInitialMatch());
   const [showTacticalIQ, setShowTacticalIQ] = useState(true);
   const [muted, setMuted] = useState(false);
   const [hoveredNum, setHoveredNum] = useState<number | null>(null);
@@ -98,6 +124,7 @@ export const SandboxArena: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const transformRef = useRef<PitchTransform>(computePitchTransform(1050, 680));
   const stateRef = useRef<SandboxMatchState>(match);
+  const baseLineupRef = useRef<BaseLineupSnapshot>(extractBaseLineup(match));
   const dragRef = useRef<DragPreview | null>(null);
   const hoveredRef = useRef<number | null>(null);
   const selectedRef = useRef<number | null>(null);
@@ -123,6 +150,16 @@ export const SandboxArena: React.FC = () => {
   screenRef.current = screen;
   pendingPromptRef.current = pendingPrompt;
 
+  // Auto-salva a memória tática do clube no localStorage (evita gravar a cada frame de física)
+  const persistSignature = `${match.matchNumber}|${match.opponentIndex}|${match.homeFormation}|${match.freeKickTakerNumber}|${match.finished}|${match.stats.commandsGiven}|${match.stats.patternsLearned}|${match.activeTeamOrders.map((o) => `${o.id}:${o.repetitions}`).join(',')}|${match.roleDirectives.map((d) => `${d.id}:${d.behavior}:${d.repetitions}`).join(',')}|${match.matchHistory.length}|${baseLineupRef.current.starterNumbers.join(',')}|${match.players
+    .filter((p) => p.side === 'HOME')
+    .map((p) => `${p.number}:${p.role}:${Math.round(p.tacticalHomePos.x)}:${Math.round(p.tacticalHomePos.y)}:${p.learnedInstructions.length}:${p.situationalRules.length}`)
+    .join(';')}`;
+
+  useEffect(() => {
+    saveClubMemory(extractClubMemory(stateRef.current, baseLineupRef.current));
+  }, [persistSignature]);
+
   const showToast = useCallback((text: string) => {
     setVoiceToast(text);
     if (voiceToastTimerRef.current !== null) {
@@ -131,7 +168,7 @@ export const SandboxArena: React.FC = () => {
     voiceToastTimerRef.current = window.setTimeout(() => {
       setVoiceToast(null);
       voiceToastTimerRef.current = null;
-    }, 3200);
+    }, 3600);
   }, []);
 
   const playOutcomeSound = useCallback((outcome: string) => {
@@ -142,7 +179,19 @@ export const SandboxArena: React.FC = () => {
 
   const executeVoiceDispatch = useCallback(
     (dispatch: Exclude<LiveVoiceDispatchResult, { kind: 'UNRECOGNIZED' }>, heardText: string) => {
-      if (dispatch.kind === 'TEAM_ORDERS') {
+      if (dispatch.kind === 'COMPOSITE_TACTIC') {
+        let next = stateRef.current;
+        for (const draft of dispatch.roleDirectives) {
+          next = applyRoleDirective(next, draft);
+        }
+        for (const oid of dispatch.teamOrders) {
+          next = applyTeamOrder(next, oid);
+        }
+        stateRef.current = next;
+        setMatch(next);
+        soundFx.playAccept();
+        showToast(`✓ Confirmado (${dispatch.labels.length} instruç${dispatch.labels.length === 1 ? 'ão' : 'ões'})`);
+      } else if (dispatch.kind === 'TEAM_ORDERS') {
         let next = stateRef.current;
         for (const oid of dispatch.orderIds) {
           next = applyTeamOrder(next, oid);
@@ -152,11 +201,11 @@ export const SandboxArena: React.FC = () => {
         soundFx.playAccept();
         showToast(`✓ Confirmado: ${dispatch.labels.join(' + ')}`);
       } else if (dispatch.kind === 'CLEAR_TEAM_ORDERS') {
-        const next = clearAllTeamOrders(stateRef.current);
+        const next = clearAllRoleDirectives(clearAllTeamOrders(stateRef.current));
         stateRef.current = next;
         setMatch(next);
         soundFx.playTacticalMove();
-        showToast('✓ Time voltou ao normal.');
+        showToast('✓ Time e setores voltaram ao normal.');
       } else if (dispatch.kind === 'PLAYER_RULE') {
         const res = applySituationalRule(stateRef.current, dispatch.playerNumber, dispatch.preview);
         stateRef.current = res.state;
@@ -184,11 +233,13 @@ export const SandboxArena: React.FC = () => {
 
   const anyModalOpen = modalPlayerNum !== null || teamModalOpen || subsModalOpen;
 
-  // Microfone global contínuo (roteado pelo Auxiliar Técnico sem pausar o jogo)
+  // Microfone global contínuo (com buffer de frases longas e confirmação rápida "Sim"/"Não")
   const globalSpeech = useContinuousSpeech({
     suspended: screen !== 'MATCH' || anyModalOpen,
+    utteranceDebounceMs: 1100,
+    shouldFlushImmediately: (txt) =>
+      pendingPromptRef.current !== null && parseVoiceConfirmation(txt) !== null,
     onFinalTranscript: (transcript) => {
-      // Se já existe pergunta do Auxiliar Técnico aberta, aceita "Sim" / "Não" por voz
       if (pendingPromptRef.current) {
         const confirmIntent = parseVoiceConfirmation(transcript);
         if (confirmIntent === 'CONFIRM') {
@@ -202,7 +253,14 @@ export const SandboxArena: React.FC = () => {
       }
 
       const result = parseLiveVoiceCommand(transcript, stateRef.current);
-      if (result.kind === 'TEAM_ORDERS') {
+      if (result.kind === 'COMPOSITE_TACTIC') {
+        setPendingPrompt({
+          heardText: transcript,
+          summary: `${result.labels.length} instruções`,
+          items: result.labels,
+          dispatch: result,
+        });
+      } else if (result.kind === 'TEAM_ORDERS') {
         setPendingPrompt({
           heardText: transcript,
           summary: `Time todo: ${result.labels.join(' + ')}`,
@@ -211,7 +269,7 @@ export const SandboxArena: React.FC = () => {
       } else if (result.kind === 'CLEAR_TEAM_ORDERS') {
         setPendingPrompt({
           heardText: transcript,
-          summary: 'Voltar o time ao normal (limpar ordens coletivas)',
+          summary: 'Voltar o time e setores ao normal',
           dispatch: result,
         });
       } else if (result.kind === 'PLAYER_RULE') {
@@ -221,7 +279,7 @@ export const SandboxArena: React.FC = () => {
           dispatch: result,
         });
       } else {
-        showToast(`🎙️ Ouvi "${transcript}" — diga o nº do jogador ou ordem pro time.`);
+        showToast(`🎙️ Não entendi "${transcript}" — nada foi alterado.`);
       }
     },
   });
@@ -289,7 +347,59 @@ export const SandboxArena: React.FC = () => {
 
   const handleSwapPreMatch = useCallback((starterId: string, benchId: string) => {
     soundFx.playTacticalMove();
-    setMatch((prev) => swapStarterAndBench(prev, starterId, benchId, true));
+    setMatch((prev) => {
+      const next = swapStarterAndBench(prev, starterId, benchId, true);
+      baseLineupRef.current = extractBaseLineup(next);
+      return next;
+    });
+  }, []);
+
+  const handleCycleOpponent = useCallback(() => {
+    soundFx.playTacticalMove();
+    setMatch((prev) => {
+      const memory = extractClubMemory(prev, baseLineupRef.current);
+      const nextIdx = (prev.opponentIndex + 1) % 5;
+      const updated = { ...memory, opponentIndex: nextIdx };
+      saveClubMemory(updated);
+      const nextState = createMatchFromMemory(updated, {
+        opponentIndex: nextIdx,
+        matchNumber: prev.matchNumber,
+      });
+      stateRef.current = nextState;
+      return nextState;
+    });
+  }, []);
+
+  const handleResetCycle = useCallback(() => {
+    soundFx.playTacticalMove();
+    clearClubMemory();
+    prevScoreRef.current = { home: 0, away: 0 };
+    lastEventSoundRef.current = '';
+    setDragPreview(null);
+    setSelectedNum(null);
+    setPendingPrompt(null);
+    const fresh = createSandboxMatch(0);
+    baseLineupRef.current = extractBaseLineup(fresh);
+    stateRef.current = fresh;
+    setMatch(fresh);
+  }, []);
+
+  const handleNextMatch = useCallback((sameOpponent = false) => {
+    soundFx.playWhistle();
+    prevScoreRef.current = { home: 0, away: 0 };
+    lastEventSoundRef.current = '';
+    setDragPreview(null);
+    setSelectedNum(null);
+    setModalPlayerNum(null);
+    setTeamModalOpen(false);
+    setSubsModalOpen(false);
+    setPendingPrompt(null);
+    setModalFeedback(null);
+    const nextState = advanceToNextMatch(stateRef.current, baseLineupRef.current, sameOpponent);
+    baseLineupRef.current = extractBaseLineup(nextState);
+    stateRef.current = nextState;
+    setMatch(nextState);
+    setScreen('PRE_MATCH');
   }, []);
 
   const handleSelectFreeKickTaker = useCallback((playerNumber: number) => {
@@ -334,7 +444,13 @@ export const SandboxArena: React.FC = () => {
     setSubsModalOpen(false);
     setPendingPrompt(null);
     setModalFeedback(null);
-    setMatch(createSandboxMatch());
+    const memory = extractClubMemory(stateRef.current, baseLineupRef.current);
+    const rebuilt = createMatchFromMemory(memory, {
+      opponentIndex: stateRef.current.opponentIndex,
+      matchNumber: stateRef.current.matchNumber,
+    });
+    stateRef.current = rebuilt;
+    setMatch(rebuilt);
     setScreen('PRE_MATCH');
   }, []);
 
@@ -381,18 +497,38 @@ export const SandboxArena: React.FC = () => {
     soundFx.playAccept();
   }, []);
 
-  const handleApplyTeamOrders = useCallback((orderIds: TeamOrderId[]) => {
-    let next = stateRef.current;
-    for (const oid of orderIds) {
-      next = applyTeamOrder(next, oid);
-    }
+  const handleApplyComposite = useCallback(
+    (teamOrders: TeamOrderId[], directives: RoleDirectiveDraft[]) => {
+      let next = stateRef.current;
+      for (const draft of directives) {
+        next = applyRoleDirective(next, draft);
+      }
+      for (const oid of teamOrders) {
+        next = applyTeamOrder(next, oid);
+      }
+      stateRef.current = next;
+      setMatch(next);
+      soundFx.playAccept();
+    },
+    []
+  );
+
+  const handleRemoveDirective = useCallback((directiveId: string) => {
+    const next = removeRoleDirective(stateRef.current, directiveId);
     stateRef.current = next;
     setMatch(next);
-    soundFx.playAccept();
+    soundFx.playTacticalMove();
   }, []);
 
   const handleClearTeamOrders = useCallback(() => {
     const next = clearAllTeamOrders(stateRef.current);
+    stateRef.current = next;
+    setMatch(next);
+    soundFx.playTacticalMove();
+  }, []);
+
+  const handleClearAllDirectives = useCallback(() => {
+    const next = clearAllRoleDirectives(stateRef.current);
     stateRef.current = next;
     setMatch(next);
     soundFx.playTacticalMove();
@@ -587,6 +723,8 @@ export const SandboxArena: React.FC = () => {
         onUpdateMatch={setMatch}
         onSwapPlayers={handleSwapPreMatch}
         onSelectFreeKickTaker={handleSelectFreeKickTaker}
+        onCycleOpponent={handleCycleOpponent}
+        onResetCycle={handleResetCycle}
         onStartMatch={handleStartMatchFromSetup}
       />
     );
@@ -731,12 +869,22 @@ export const SandboxArena: React.FC = () => {
             <span className="text-[#4B6357] text-[10px] font-bold">×</span>
             <span
               data-testid="away-score"
-              className="font-display text-xl font-extrabold font-mono-num text-rose-400 leading-none"
+              className="font-display text-xl font-extrabold font-mono-num leading-none"
+              style={{ color: match.opponent.jerseyHighlight }}
             >
               {match.awayScore}
             </span>
-            <span className="text-[10.5px] font-semibold text-rose-200 hidden sm:inline">RIVAL</span>
-            <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
+            <span className="text-[10.5px] font-semibold text-[#DCE7E1] hidden sm:inline">
+              {match.opponent.shortName}
+            </span>
+            <span className="text-[9px] font-mono-num text-[#9CB5A8] hidden md:inline">
+              ({match.opponent.formation})
+            </span>
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: match.opponent.jerseyPrimary }}
+              aria-hidden="true"
+            />
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -773,16 +921,16 @@ export const SandboxArena: React.FC = () => {
             onClick={handleOpenTeamModal}
             disabled={match.finished}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-              match.activeTeamOrders.length > 0
+              match.activeTeamOrders.length + match.roleDirectives.length > 0
                 ? 'bg-emerald-950/75 border-emerald-400/60 text-emerald-200'
                 : 'bg-[#09110D] border-[#22352C] text-[#C8DAD1] hover:text-white'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Time</span>
-            {match.activeTeamOrders.length > 0 && (
+            {match.activeTeamOrders.length + match.roleDirectives.length > 0 && (
               <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-emerald-400 text-[#06130E] text-[10px] font-extrabold font-mono-num">
-                {match.activeTeamOrders.length}
+                {match.activeTeamOrders.length + match.roleDirectives.length}
               </span>
             )}
           </button>
@@ -889,9 +1037,9 @@ export const SandboxArena: React.FC = () => {
           }`}
         />
 
-        {/* Pills flutuantes das ordens coletivas ativas */}
-        {match.activeTeamOrders.length > 0 && !match.finished && (
-          <div className="absolute top-2.5 left-3 z-10 flex flex-wrap gap-1.5 max-w-[55vw]">
+        {/* Pills flutuantes das ordens coletivas e instruções por setor ativas */}
+        {(match.activeTeamOrders.length > 0 || match.roleDirectives.length > 0) && !match.finished && (
+          <div className="absolute top-2.5 left-3 z-10 flex flex-wrap gap-1.5 max-w-[58vw]">
             {match.activeTeamOrders.map((order) => (
               <span
                 key={order.id}
@@ -908,6 +1056,23 @@ export const SandboxArena: React.FC = () => {
                 </button>
               </span>
             ))}
+            {match.roleDirectives.map((dir) => (
+              <span
+                key={dir.id}
+                title={dir.summary}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-950/92 border border-sky-400/55 text-[10.5px] font-semibold text-sky-100 shadow-md"
+              >
+                {dir.shortLabel}
+                <button
+                  type="button"
+                  onClick={() => handleRemoveDirective(dir.id)}
+                  aria-label={`Remover ${dir.shortLabel}`}
+                  className="hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
 
@@ -916,6 +1081,7 @@ export const SandboxArena: React.FC = () => {
           <AssistantCoachPrompt
             heardText={pendingPrompt.heardText}
             summary={pendingPrompt.summary}
+            items={pendingPrompt.items}
             onConfirm={handleConfirmPrompt}
             onCancel={handleCancelPrompt}
           />
@@ -958,51 +1124,67 @@ export const SandboxArena: React.FC = () => {
         )}
 
         {/* Fim de jogo */}
-        {match.finished && (
-          <div className="absolute inset-0 z-30 bg-black/70 flex items-center justify-center p-4">
-            <div className="w-full max-w-md rounded-2xl bg-[#101B16] border border-[#283F34] p-6 text-center space-y-4 shadow-2xl">
-              <div className="text-xs font-bold uppercase tracking-widest text-emerald-400">
-                Fim de Jogo · 02:00
-              </div>
-              <div className="font-display text-5xl font-extrabold font-mono-num">
-                <span className="text-emerald-400">{match.homeScore}</span>
-                <span className="text-[#4E665A] mx-3">×</span>
-                <span className="text-rose-400">{match.awayScore}</span>
-              </div>
-              <div className="grid grid-cols-4 gap-1.5 text-xs font-mono-num">
-                <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
-                  <div className="text-[9.5px] text-[#7F9A8D] uppercase">Posse</div>
-                  <div className="text-sm font-bold text-[#EDF3EF]">{homePossPct}%</div>
+        {match.finished && (() => {
+          const nextOpp = getOpponentProfile(match.opponentIndex + 1);
+          return (
+            <div className="absolute inset-0 z-30 bg-black/70 flex items-center justify-center p-4">
+              <div className="w-full max-w-md rounded-2xl bg-[#101B16] border border-[#283F34] p-6 text-center space-y-4 shadow-2xl">
+                <div className="text-xs font-bold uppercase tracking-widest text-emerald-400">
+                  Fim de Jogo #{match.matchNumber} · vs {match.opponent.name} ({match.opponent.formation})
                 </div>
-                <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
-                  <div className="text-[9.5px] text-[#7F9A8D] uppercase">Chutes</div>
-                  <div className="text-sm font-bold text-[#EDF3EF]">
-                    {match.stats.homeShots}×{match.stats.awayShots}
+                <div className="font-display text-5xl font-extrabold font-mono-num">
+                  <span className="text-emerald-400">{match.homeScore}</span>
+                  <span className="text-[#4E665A] mx-3">×</span>
+                  <span style={{ color: match.opponent.jerseyHighlight }}>{match.awayScore}</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 text-xs font-mono-num">
+                  <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
+                    <div className="text-[9.5px] text-[#7F9A8D] uppercase">Posse</div>
+                    <div className="text-sm font-bold text-[#EDF3EF]">{homePossPct}%</div>
+                  </div>
+                  <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
+                    <div className="text-[9.5px] text-[#7F9A8D] uppercase">Chutes</div>
+                    <div className="text-sm font-bold text-[#EDF3EF]">
+                      {match.stats.homeShots}×{match.stats.awayShots}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
+                    <div className="text-[9.5px] text-[#7F9A8D] uppercase">Faltas</div>
+                    <div className="text-sm font-bold text-amber-300">
+                      {match.stats.homeFouls}×{match.stats.awayFouls}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
+                    <div className="text-[9.5px] text-[#7F9A8D] uppercase">Imped.</div>
+                    <div className="text-sm font-bold text-sky-300">
+                      {match.stats.homeOffsides}×{match.stats.awayOffsides}
+                    </div>
                   </div>
                 </div>
-                <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
-                  <div className="text-[9.5px] text-[#7F9A8D] uppercase">Faltas</div>
-                  <div className="text-sm font-bold text-amber-300">
-                    {match.stats.homeFouls}×{match.stats.awayFouls}
-                  </div>
+                <div className="text-[11px] text-sky-200 bg-sky-950/45 border border-sky-400/30 rounded-lg px-3 py-1.5">
+                  Toda sua formação, ordens e aprendizados serão levados para o próximo jogo.
                 </div>
-                <div className="rounded-lg bg-[#0A130F] border border-[#1E3128] py-2">
-                  <div className="text-[9.5px] text-[#7F9A8D] uppercase">Imped.</div>
-                  <div className="text-sm font-bold text-sky-300">
-                    {match.stats.homeOffsides}×{match.stats.awayOffsides}
-                  </div>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    data-testid="next-match-btn"
+                    onClick={() => handleNextMatch(false)}
+                    className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#06130E] font-bold text-sm cursor-pointer"
+                  >
+                    Próximo Jogo (#{match.matchNumber + 1} vs {nextOpp.shortName} · {nextOpp.formation}) →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNextMatch(true)}
+                    className="w-full py-2 rounded-xl bg-[#15241D] hover:bg-[#1E3329] border border-[#2A4437] text-xs font-semibold text-[#CBE0D5] cursor-pointer"
+                  >
+                    Revanche contra {match.opponent.name}
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleRestart}
-                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#06130E] font-bold text-sm cursor-pointer"
-              >
-                Voltar à Prancheta e Jogar de Novo
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </main>
 
       {modalPlayer && (
@@ -1018,10 +1200,14 @@ export const SandboxArena: React.FC = () => {
 
       {teamModalOpen && (
         <TeamOrdersModal
+          state={match}
           activeOrders={match.activeTeamOrders}
+          roleDirectives={match.roleDirectives}
           onToggleOrder={handleToggleTeamOrder}
-          onApplyOrders={handleApplyTeamOrders}
+          onApplyComposite={handleApplyComposite}
+          onRemoveDirective={handleRemoveDirective}
           onClearAll={handleClearTeamOrders}
+          onClearAllDirectives={handleClearAllDirectives}
           onClose={handleCloseTeamModal}
         />
       )}

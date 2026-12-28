@@ -44,6 +44,8 @@ export interface UseContinuousSpeechOptions {
   onFinalTranscript: (text: string) => void;
   onInterimTranscript?: (text: string) => void;
   suspended?: boolean;
+  utteranceDebounceMs?: number;
+  shouldFlushImmediately?: (bufferedText: string) => boolean;
 }
 
 export interface UseContinuousSpeechResult {
@@ -62,11 +64,14 @@ const FATAL_ERRORS = new Set(['not-allowed', 'service-not-allowed', 'audio-captu
  * Hook de reconhecimento de voz contínuo (Web Speech API, pt-BR).
  * Permanece aberto e auto-reinicia após pausas de silêncio —
  * só fecha quando o usuário clicar para desligar (ou negar permissão).
+ * Quando `utteranceDebounceMs > 0`, agrupa frases longas quebradas pelo navegador antes de enviar.
  */
 export function useContinuousSpeech({
   onFinalTranscript,
   onInterimTranscript,
   suspended = false,
+  utteranceDebounceMs = 0,
+  shouldFlushImmediately,
 }: UseContinuousSpeechOptions): UseContinuousSpeechResult {
   const supported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
   const [listening, setListening] = useState(false);
@@ -77,12 +82,18 @@ export function useContinuousSpeech({
   const suspendedRef = useRef(suspended);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const restartTimerRef = useRef<number | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
+  const finalBufferRef = useRef<string>('');
   const onFinalRef = useRef(onFinalTranscript);
   const onInterimRef = useRef(onInterimTranscript);
+  const debounceMsRef = useRef(utteranceDebounceMs);
+  const shouldFlushRef = useRef(shouldFlushImmediately);
 
   suspendedRef.current = suspended;
   onFinalRef.current = onFinalTranscript;
   onInterimRef.current = onInterimTranscript;
+  debounceMsRef.current = utteranceDebounceMs;
+  shouldFlushRef.current = shouldFlushImmediately;
 
   const clearRestartTimer = useCallback(() => {
     if (restartTimerRef.current !== null) {
@@ -90,6 +101,36 @@ export function useContinuousSpeech({
       restartTimerRef.current = null;
     }
   }, []);
+
+  const clearFlushTimer = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+  }, []);
+
+  const flushBufferedUtterance = useCallback(() => {
+    clearFlushTimer();
+    const combined = finalBufferRef.current.trim();
+    finalBufferRef.current = '';
+    if (!combined) return;
+    setInterimText('');
+    onInterimRef.current?.('');
+    onFinalRef.current(combined);
+  }, [clearFlushTimer]);
+
+  const scheduleFlush = useCallback(() => {
+    clearFlushTimer();
+    const delay = Math.max(0, debounceMsRef.current);
+    if (delay === 0) {
+      flushBufferedUtterance();
+      return;
+    }
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      flushBufferedUtterance();
+    }, delay);
+  }, [clearFlushTimer, flushBufferedUtterance]);
 
   const stopInstanceOnly = useCallback(() => {
     clearRestartTimer();
@@ -126,20 +167,42 @@ export function useContinuousSpeech({
 
       rec.onresult = (event) => {
         let interimChunk = '';
+        let gotFinal = false;
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           const text = (res[0]?.transcript ?? '').trim();
           if (!text) continue;
           if (res.isFinal) {
-            setInterimText('');
-            onInterimRef.current?.('');
-            onFinalRef.current(text);
+            gotFinal = true;
+            if (debounceMsRef.current > 0) {
+              finalBufferRef.current = `${finalBufferRef.current} ${text}`.trim();
+            } else {
+              setInterimText('');
+              onInterimRef.current?.('');
+              onFinalRef.current(text);
+            }
           } else {
             interimChunk += `${text} `;
           }
         }
         const cleanedInterim = interimChunk.trim();
-        if (cleanedInterim) {
+        if (debounceMsRef.current > 0) {
+          const combinedPreview = `${finalBufferRef.current} ${cleanedInterim}`.trim();
+          if (combinedPreview) {
+            setInterimText(combinedPreview);
+            onInterimRef.current?.(combinedPreview);
+          }
+          if (gotFinal && shouldFlushRef.current?.(finalBufferRef.current)) {
+            flushBufferedUtterance();
+          } else if (finalBufferRef.current || cleanedInterim) {
+            // Reagenda timer enquanto o técnico ainda está falando (não corta frases longas!)
+            if (finalBufferRef.current) {
+              scheduleFlush();
+            } else {
+              clearFlushTimer();
+            }
+          }
+        } else if (cleanedInterim) {
           setInterimText(cleanedInterim);
           onInterimRef.current?.(cleanedInterim);
         }
@@ -182,7 +245,7 @@ export function useContinuousSpeech({
         }, 350);
       }
     }
-  }, [clearRestartTimer, stopInstanceOnly]);
+  }, [clearFlushTimer, clearRestartTimer, flushBufferedUtterance, scheduleFlush, stopInstanceOnly]);
 
   const start = useCallback(() => {
     setError(null);
@@ -200,9 +263,10 @@ export function useContinuousSpeech({
   const stop = useCallback(() => {
     wantListeningRef.current = false;
     setListening(false);
+    flushBufferedUtterance();
     setInterimText('');
     stopInstanceOnly();
-  }, [stopInstanceOnly]);
+  }, [flushBufferedUtterance, stopInstanceOnly]);
 
   const toggle = useCallback(() => {
     if (wantListeningRef.current) stop();
@@ -213,19 +277,21 @@ export function useContinuousSpeech({
   useEffect(() => {
     if (suspended) {
       stopInstanceOnly();
+      flushBufferedUtterance();
       setInterimText('');
     } else if (wantListeningRef.current) {
       spawnInstance();
     }
-  }, [suspended, stopInstanceOnly, spawnInstance]);
+  }, [suspended, stopInstanceOnly, flushBufferedUtterance, spawnInstance]);
 
   // Limpeza ao desmontar componente
   useEffect(() => {
     return () => {
       wantListeningRef.current = false;
+      clearFlushTimer();
       stopInstanceOnly();
     };
-  }, [stopInstanceOnly]);
+  }, [clearFlushTimer, stopInstanceOnly]);
 
   return {
     supported,

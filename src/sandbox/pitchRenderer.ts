@@ -579,14 +579,14 @@ export function renderPitch(
         : '#10B981'
       : isGK
         ? '#D97706'
-        : '#E11D48';
+        : state.opponent.jerseyPrimary;
     const ringColor = isHome
       ? isGK
         ? '#99F6E4'
         : '#D1FAE5'
       : isGK
         ? '#FDE68A'
-        : '#FFE4E6';
+        : state.opponent.jerseyRing;
 
     const grad = ctx.createRadialGradient(
       pC.x - btnRadius * 0.3,
@@ -596,7 +596,7 @@ export function renderPitch(
       pC.y,
       btnRadius
     );
-    grad.addColorStop(0, isHome ? '#34D399' : '#FB7185');
+    grad.addColorStop(0, isHome ? '#34D399' : state.opponent.jerseyHighlight);
     if (isGK) {
       grad.addColorStop(0, isHome ? '#2DD4BF' : '#FBBF24');
     }

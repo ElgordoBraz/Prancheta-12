@@ -1,7 +1,9 @@
 import { parseSituationalInstruction } from './situationalParser';
+import { extractRoleDirectivesFromText } from './tacticalVoiceParser';
 import {
   ActiveTeamOrder,
   ParsedRulePreview,
+  RoleDirectiveDraft,
   SandboxMatchState,
   SandboxPlayer,
   TeamOrderGroup,
@@ -330,7 +332,10 @@ function findLeadingPlayerSubject(
   if (
     norm.includes('todo mundo') ||
     norm.includes('time todo') ||
-    norm.includes('equipe toda')
+    norm.includes('equipe toda') ||
+    /\b(?:os\s+)?(?:dois\s+|ambos\s+)?(?:laterais|alas|pontas|extremos|zagueiros|volantes|meias|atacantes)\b/.test(
+      norm
+    )
   ) {
     return null;
   }
@@ -369,6 +374,12 @@ function findLeadingPlayerSubject(
 }
 
 export type LiveVoiceDispatchResult =
+  | {
+      kind: 'COMPOSITE_TACTIC';
+      teamOrders: TeamOrderId[];
+      roleDirectives: RoleDirectiveDraft[];
+      labels: string[];
+    }
   | { kind: 'TEAM_ORDERS'; orderIds: TeamOrderId[]; labels: string[] }
   | { kind: 'CLEAR_TEAM_ORDERS' }
   | { kind: 'PLAYER_RULE'; playerNumber: number; preview: ParsedRulePreview }
@@ -381,6 +392,13 @@ export function parseLiveVoiceCommand(
   const norm = normalizeText(rawText);
   if (norm.length < 3) return { kind: 'UNRECOGNIZED', rawText };
 
+  // 1) Comandos de reset/limpeza explícitos
+  const quickClear = parseMultiTeamOrdersFromText(rawText);
+  if (quickClear?.type === 'CLEAR_ALL') {
+    return { kind: 'CLEAR_TEAM_ORDERS' };
+  }
+
+  // 2) Instrução individual dirigida a um jogador específico (#11, camisa 9, etc.)
   const subjectNum = findLeadingPlayerSubject(norm, state.players);
   if (subjectNum !== null) {
     const preview = parseSituationalInstruction(rawText, subjectNum, state);
@@ -389,13 +407,37 @@ export function parseLiveVoiceCommand(
     }
   }
 
-  const teamCmd = parseMultiTeamOrdersFromText(rawText);
-  if (teamCmd) {
-    if (teamCmd.type === 'CLEAR_ALL') return { kind: 'CLEAR_TEAM_ORDERS' };
+  // 3) Instruções compostas por setor/função (ex.: "laterais subam como pontas e pontas cortem para dentro")
+  const extracted = extractRoleDirectivesFromText(rawText, state.players);
+  if (extracted.directives.length > 0) {
+    const extraTeamParsed = extracted.remainingText
+      ? parseMultiTeamOrdersFromText(extracted.remainingText)
+      : null;
+    const teamOrders =
+      extraTeamParsed?.type === 'SET' ? extraTeamParsed.orderIds : [];
+    const labels = [
+      ...extracted.directives.map((d) => d.summary),
+      ...teamOrders.map((id) => `Time todo: ${TEAM_ORDER_CATALOG[id].label}`),
+    ];
+    return {
+      kind: 'COMPOSITE_TACTIC',
+      teamOrders,
+      roleDirectives: extracted.directives,
+      labels,
+    };
+  }
+
+  // Anti-alucinação: se citou um setor mas não entendemos a ação, NÃO inventa TeamOrder aleatória!
+  if (extracted.mentionedGroupWithoutMatch) {
+    return { kind: 'UNRECOGNIZED', rawText };
+  }
+
+  // 4) Ordens coletivas gerais (ex.: "sobe a marcação e joga por fora")
+  if (quickClear?.type === 'SET') {
     return {
       kind: 'TEAM_ORDERS',
-      orderIds: teamCmd.orderIds,
-      labels: teamCmd.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label),
+      orderIds: quickClear.orderIds,
+      labels: quickClear.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label),
     };
   }
 

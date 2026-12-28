@@ -1,4 +1,6 @@
 import { FORMATION_PRESETS } from './formations';
+import { createOpponentPlayers, getOpponentProfile } from './opponents';
+import { matchesRoleGroup } from './tacticalVoiceParser';
 import {
   ActiveTeamOrder,
   GOAL_BOTTOM_Y,
@@ -7,6 +9,7 @@ import {
   PITCH_MID_X,
   PITCH_MID_Y,
   PITCH_WIDTH,
+  RoleDirective,
   SandboxMatchState,
   SandboxPlayer,
   SandboxPlayerAttributes,
@@ -278,7 +281,7 @@ function makePlayer(side: TeamSide, seed: PlayerSeed): SandboxPlayer {
   };
 }
 
-export function createInitialPlayers(): SandboxPlayer[] {
+export function createInitialPlayers(opponentIndex = 0): SandboxPlayer[] {
   const defaultPreset = FORMATION_PRESETS['4-2-3-1'];
   const homePlayers = HOME_ORDER.map((num) =>
     makePlayer('HOME', {
@@ -290,7 +293,8 @@ export function createInitialPlayers(): SandboxPlayer[] {
       attributes: HOME_PLAYER_INFO[num].attributes,
     })
   );
-  return [...homePlayers, ...AWAY_SEEDS.map((s) => makePlayer('AWAY', s))];
+  const opponentProfile = getOpponentProfile(opponentIndex);
+  return [...homePlayers, ...createOpponentPlayers(opponentProfile)];
 }
 
 export function createInitialBench(): SandboxPlayer[] {
@@ -307,10 +311,7 @@ export function getKickoffPosition(side: TeamSide, number: number): Vec2 {
 }
 
 export function getKickoffPositionForPlayer(player: SandboxPlayer): Vec2 {
-  if (player.side === 'HOME') {
-    return { ...player.tacticalHomePos };
-  }
-  return getKickoffPosition('AWAY', player.number);
+  return { ...player.tacticalHomePos };
 }
 
 /**
@@ -391,10 +392,13 @@ export function computeBaseAnchor(
   player: SandboxPlayer,
   ballPos: Vec2,
   possession: TeamSide,
-  activeTeamOrders: ActiveTeamOrder[] = []
+  activeTeamOrders: ActiveTeamOrder[] = [],
+  roleDirectives: RoleDirective[] = []
 ): Vec2 {
   const isHome = player.side === 'HOME';
+  const attackDir = isHome ? 1 : -1;
   const attacking = possession === player.side;
+  const currentPhase = attacking ? 'ATTACK' : 'DEFENSE';
   const shiftX = (ballPos.x - PITCH_MID_X) * (attacking ? 0.34 : 0.44);
   const shiftY = (ballPos.y - PITCH_MID_Y) * 0.24;
 
@@ -408,126 +412,151 @@ export function computeBaseAnchor(
     return { x: gkX, y: gkY };
   }
 
-  let baseX = PITCH_MID_X;
-  let baseY = PITCH_MID_Y;
+  const matchingDirectives = roleDirectives.filter(
+    (d) =>
+      (d.phase === 'BOTH' || d.phase === currentPhase) &&
+      matchesRoleGroup(player, d.targetGroup)
+  );
 
-  if (isHome) {
-    const isDefaultWing11 =
-      player.number === 11 &&
-      !player.customPositioned &&
-      player.tacticalHomePos.y <= 12 &&
-      attacking;
+  const hx = player.tacticalHomePos.x;
+  const hy = player.tacticalHomePos.y;
+  const ownSideDepth = isHome ? hx : PITCH_WIDTH - hx;
 
-    if (isDefaultWing11) {
-      baseX = clamp(ballPos.x + 3.5, 46, 75);
-      baseY = clamp(9 + (ballPos.y - PITCH_MID_Y) * 0.08, 5.5, 13);
-    } else {
-      const hx = player.tacticalHomePos.x;
-      const hy = player.tacticalHomePos.y;
-      const attackPush = hx >= 58 ? 8.5 : hx >= 40 ? 6.5 : 5;
-      const defRetreat = hx >= 58 ? 14.5 : hx >= 38 ? 10 : 5.5;
-      baseX = attacking ? hx + attackPush : hx - defRetreat;
-      baseY = hy;
-    }
+  const isDefaultWing11 =
+    isHome &&
+    player.number === 11 &&
+    !player.customPositioned &&
+    player.tacticalHomePos.y <= 12 &&
+    attacking &&
+    matchingDirectives.length === 0;
 
-    for (const order of activeTeamOrders) {
-      const compliance =
-        player.attributes.tacticalIQ >= 50 || order.repetitions >= 2 ? 1.0 : 0.7;
+  let baseX: number;
+  let baseY: number;
 
-      switch (order.id) {
-        case 'HIGH_PRESS':
-          baseX += 11 * compliance;
-          break;
-        case 'LOW_BLOCK':
-          baseX -= 12 * compliance;
-          baseY += (PITCH_MID_Y - baseY) * 0.14 * compliance;
-          break;
-        case 'ALL_OUT_ATTACK':
-          baseX += 15 * compliance;
-          break;
-        case 'PROTECT_BOX':
-          baseX -= 10 * compliance;
-          if (['ZAG', 'LD', 'LE', 'VOL'].includes(player.role)) {
-            baseX = Math.min(baseX, 36);
-          }
-          break;
-        case 'COMPACT_CENTER':
-          baseY += (PITCH_MID_Y - baseY) * 0.28 * compliance;
-          break;
-        case 'WIDE_PLAY': {
-          const offsetFromMid = baseY - PITCH_MID_Y;
-          if (Math.abs(offsetFromMid) > 9) {
-            baseY += Math.sign(offsetFromMid) * 8.5 * compliance;
-          }
-          break;
-        }
-        case 'POSSESSION_SHORT':
-          if (attacking && player.tacticalHomePos.x >= 35) {
-            baseX += (ballPos.x - baseX) * 0.14 * compliance;
-            baseY += (ballPos.y - baseY) * 0.12 * compliance;
-          }
-          break;
-        case 'FAST_COUNTER':
-          if (attacking && player.tacticalHomePos.x >= 46) {
-            baseX += 9 * compliance;
-          }
-          break;
-        default:
-          break;
-      }
-    }
-
-    if (isDefaultWing11) {
-      return {
-        x: clamp(baseX, 4.5, PITCH_WIDTH - 4.5),
-        y: clamp(baseY, 4.5, PITCH_HEIGHT - 4.5),
-      };
-    }
+  if (isDefaultWing11) {
+    baseX = clamp(ballPos.x + 3.5, 46, 75);
+    baseY = clamp(9 + (ballPos.y - PITCH_MID_Y) * 0.08, 5.5, 13);
   } else {
-    switch (player.number) {
-      case 2:
-        baseX = attacking ? 64 : 76;
-        baseY = attacking ? 9.5 : 11.5;
+    const attackPush = ownSideDepth >= 58 ? 8.5 : ownSideDepth >= 40 ? 6.5 : 5;
+    const defRetreat = ownSideDepth >= 58 ? 14.5 : ownSideDepth >= 38 ? 10 : 5.5;
+    baseX = attacking ? hx + attackDir * attackPush : hx - attackDir * defRetreat;
+    baseY = hy;
+  }
+
+  for (const order of activeTeamOrders) {
+    const compliance =
+      player.attributes.tacticalIQ >= 50 || order.repetitions >= 2 ? 1.0 : 0.7;
+
+    switch (order.id) {
+      case 'HIGH_PRESS':
+        baseX += attackDir * 11 * compliance;
         break;
-      case 3:
-        baseX = attacking ? 72 : 81;
-        baseY = 25.5;
+      case 'LOW_BLOCK':
+        baseX -= attackDir * 12 * compliance;
+        baseY += (PITCH_MID_Y - baseY) * 0.14 * compliance;
         break;
-      case 4:
-        baseX = attacking ? 72 : 81;
-        baseY = 42.5;
+      case 'ALL_OUT_ATTACK':
+        baseX += attackDir * 15 * compliance;
         break;
-      case 6:
-        baseX = attacking ? 64 : 76;
-        baseY = attacking ? 58.5 : 56.5;
+      case 'PROTECT_BOX':
+        baseX -= attackDir * 10 * compliance;
+        if (['ZAG', 'LD', 'LE', 'VOL', 'ALD', 'ALE'].includes(player.role)) {
+          baseX = isHome ? Math.min(baseX, 36) : Math.max(baseX, PITCH_WIDTH - 36);
+        }
         break;
-      case 7:
-        baseX = attacking ? 49 : 63;
-        baseY = 14;
+      case 'COMPACT_CENTER':
+        baseY += (PITCH_MID_Y - baseY) * 0.28 * compliance;
         break;
-      case 5:
-        baseX = attacking ? 51 : 65;
-        baseY = 28;
+      case 'WIDE_PLAY': {
+        const offsetFromMid = baseY - PITCH_MID_Y;
+        if (Math.abs(offsetFromMid) > 9) {
+          baseY += Math.sign(offsetFromMid) * 8.5 * compliance;
+        }
         break;
-      case 8:
-        baseX = attacking ? 51 : 65;
-        baseY = 41;
+      }
+      case 'POSSESSION_SHORT':
+        if (attacking && ownSideDepth >= 35) {
+          baseX += (ballPos.x - baseX) * 0.14 * compliance;
+          baseY += (ballPos.y - baseY) * 0.12 * compliance;
+        }
         break;
-      case 11:
-        baseX = attacking ? 49 : 63;
-        baseY = 54;
-        break;
-      case 9:
-        baseX = attacking ? 28 : 54.5;
-        baseY = 22.5;
-        break;
-      case 10:
-        baseX = attacking ? 32 : 55.5;
-        baseY = 45.5;
+      case 'FAST_COUNTER':
+        if (attacking && ownSideDepth >= 46) {
+          baseX += attackDir * 9 * compliance;
+        }
         break;
       default:
         break;
     }
+  }
+
+  // Aplica diretivas táticas por setor (ex.: laterais como pontas, pontas cortando para dentro)
+  for (const dir of matchingDirectives) {
+    const compliance =
+      player.attributes.tacticalIQ >= 55 || dir.repetitions >= 2 ? 1.0 : 0.65;
+    const flankSign = hy < PITCH_MID_Y ? -1 : hy > PITCH_MID_Y ? 1 : isHome ? -1 : 1;
+
+    switch (dir.behavior) {
+      case 'OVERLAP_AS_WINGER': {
+        const flankY = flankSign < 0 ? 7.5 : PITCH_HEIGHT - 7.5;
+        baseX += attackDir * 24 * compliance;
+        baseY += (flankY - baseY) * 0.85 * compliance;
+        break;
+      }
+      case 'INVERT_INSIDE': {
+        const halfSpaceY = PITCH_MID_Y + flankSign * 9.5;
+        baseX += attackDir * 5.5 * compliance;
+        baseY += (halfSpaceY - baseY) * 0.88 * compliance;
+        break;
+      }
+      case 'STAY_WIDE': {
+        const wideY = flankSign < 0 ? 6.5 : PITCH_HEIGHT - 6.5;
+        baseY += (wideY - baseY) * 0.85 * compliance;
+        break;
+      }
+      case 'STAY_BACK': {
+        baseX = isHome
+          ? Math.min(baseX, hx + 1.5 * (1 - compliance))
+          : Math.max(baseX, hx - 1.5 * (1 - compliance));
+        break;
+      }
+      case 'DROP_BETWEEN_CBS': {
+        const cbX = isHome ? 21 : PITCH_WIDTH - 21;
+        baseX += (cbX - baseX) * 0.88 * compliance;
+        baseY += (PITCH_MID_Y - baseY) * 0.82 * compliance;
+        break;
+      }
+      case 'JOIN_BOX_ATTACK': {
+        baseX += attackDir * 16 * compliance;
+        baseY += (PITCH_MID_Y - baseY) * 0.35 * compliance;
+        break;
+      }
+      case 'DROP_TO_BUILDUP': {
+        baseX -= attackDir * 11 * compliance;
+        baseY += (ballPos.y - baseY) * 0.25 * compliance;
+        break;
+      }
+      case 'RUN_IN_BEHIND_GROUP': {
+        baseX += attackDir * 13 * compliance;
+        break;
+      }
+      case 'PRESS_HIGH_GROUP': {
+        baseX += attackDir * 14 * compliance;
+        break;
+      }
+      case 'TRACK_BACK_DEFENSE': {
+        baseX -= attackDir * 12 * compliance;
+        baseY += (hy - baseY) * 0.35 * compliance;
+        break;
+      }
+    }
+  }
+
+  if (isDefaultWing11) {
+    return {
+      x: clamp(baseX, 4.5, PITCH_WIDTH - 4.5),
+      y: clamp(baseY, 4.5, PITCH_HEIGHT - 4.5),
+    };
   }
 
   return {

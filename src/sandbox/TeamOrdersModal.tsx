@@ -1,53 +1,84 @@
 import React, { useMemo, useState } from 'react';
 import { Mic, MicOff, Sparkles, Trash2, Users, X } from 'lucide-react';
 import {
-  parseMultiTeamOrdersFromText,
+  parseLiveVoiceCommand,
   TEAM_ORDER_CATALOG,
   TEAM_ORDER_GROUPS,
   TEAM_ORDER_LIST,
 } from './teamOrders';
-import { ActiveTeamOrder, TeamOrderId } from './types';
+import {
+  ActiveTeamOrder,
+  RoleDirective,
+  RoleDirectiveDraft,
+  SandboxMatchState,
+  TeamOrderId,
+} from './types';
 import { useContinuousSpeech } from './useContinuousSpeech';
 
 export interface TeamOrdersModalProps {
+  state: SandboxMatchState;
   activeOrders: ActiveTeamOrder[];
+  roleDirectives: RoleDirective[];
   onToggleOrder: (orderId: TeamOrderId) => void;
-  onApplyOrders: (orderIds: TeamOrderId[]) => void;
+  onApplyComposite: (teamOrders: TeamOrderId[], directives: RoleDirectiveDraft[]) => void;
+  onRemoveDirective: (directiveId: string) => void;
   onClearAll: () => void;
+  onClearAllDirectives: () => void;
   onClose: () => void;
 }
 
 export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
+  state,
   activeOrders,
+  roleDirectives,
   onToggleOrder,
-  onApplyOrders,
+  onApplyComposite,
+  onRemoveDirective,
   onClearAll,
+  onClearAllDirectives,
   onClose,
 }) => {
   const [inputText, setInputText] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const applyParsedPhrase = (raw: string) => {
+    const parsed = parseLiveVoiceCommand(raw, state);
+    if (parsed.kind === 'COMPOSITE_TACTIC') {
+      onApplyComposite(parsed.teamOrders, parsed.roleDirectives);
+      setFeedback(`✓ Aplicado (${parsed.labels.length}): ${parsed.labels.join(' | ')}`);
+      return true;
+    }
+    if (parsed.kind === 'TEAM_ORDERS') {
+      onApplyComposite(parsed.orderIds, []);
+      setFeedback(`✓ Aplicado: ${parsed.labels.join(' + ')}`);
+      return true;
+    }
+    if (parsed.kind === 'CLEAR_TEAM_ORDERS') {
+      onClearAll();
+      onClearAllDirectives();
+      setFeedback('✓ Ordens do time e instruções por setor limpas.');
+      return true;
+    }
+    setFeedback(
+      `Não entendi exatamente "${raw}" — tente ex.: "quando atacar, os laterais subam como pontas e os pontas cortem para dentro".`
+    );
+    return false;
+  };
+
   const speech = useContinuousSpeech({
+    utteranceDebounceMs: 1100,
     onFinalTranscript: (text) => {
       setInputText(text);
-      const parsed = parseMultiTeamOrdersFromText(text);
-      if (parsed?.type === 'SET') {
-        onApplyOrders(parsed.orderIds);
-        const labels = parsed.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ');
-        setFeedback(`✓ Aplicado: ${labels}`);
-      } else if (parsed?.type === 'CLEAR_ALL') {
-        onClearAll();
-        setFeedback('✓ Ordens do time limpas.');
-      } else {
-        setFeedback(`Ouvi "${text}" — tente "sobe a marcação e joga por fora" ou "fecha a casinha".`);
-      }
+      applyParsedPhrase(text);
     },
   });
 
-  const parsedPreview = useMemo(
-    () => parseMultiTeamOrdersFromText(inputText),
-    [inputText]
-  );
+  const parsedPreview = useMemo(() => {
+    if (inputText.trim().length < 3) return null;
+    const res = parseLiveVoiceCommand(inputText, state);
+    if (res.kind === 'UNRECOGNIZED' || res.kind === 'PLAYER_RULE') return null;
+    return res;
+  }, [inputText, state]);
 
   const activeIds = useMemo(
     () => new Set(activeOrders.map((o) => o.id)),
@@ -55,16 +86,9 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
   );
 
   const handleApplyText = () => {
-    if (!parsedPreview) return;
-    if (parsedPreview.type === 'CLEAR_ALL') {
-      onClearAll();
-      setFeedback('✓ Ordens do time limpas.');
-    } else {
-      onApplyOrders(parsedPreview.orderIds);
-      const labels = parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ');
-      setFeedback(`✓ Aplicado: ${labels}`);
-    }
-    setInputText('');
+    if (!inputText.trim()) return;
+    const ok = applyParsedPhrase(inputText);
+    if (ok) setInputText('');
   };
 
   return (
@@ -77,7 +101,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-2xl bg-[#101B16] border border-[#2B4338] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="w-full max-w-xl rounded-2xl bg-[#101B16] border border-[#2B4338] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#1E3128] bg-[#0B1410]">
           <div className="flex items-center gap-2.5">
             <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300">
@@ -86,14 +110,14 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-display text-xl font-bold text-[#EDF3EF] tracking-wide">
-                  Ordens do Time Todo
+                  Ordens do Time &amp; Setores
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-400/40 text-amber-200 font-semibold uppercase tracking-wider">
                   Pausado
                 </span>
               </div>
               <div className="text-[11px] text-[#8FA89C]">
-                Combine ordens de grupos diferentes ou fale tudo numa frase.
+                Combine ordens gerais ou dê instruções compostas por setor (laterais, pontas, volantes...).
               </div>
             </div>
           </div>
@@ -112,7 +136,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="team-order-input" className="text-xs font-semibold text-[#D6E4DC]">
-                Fale ou digite ordens coletivas
+                Fale ou digite a instrução tática completa
               </label>
               <button
                 type="button"
@@ -142,7 +166,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                     handleApplyText();
                   }
                 }}
-                placeholder='Ex.: "sobe a marcação e joga por fora"...'
+                placeholder='Ex.: "no ataque, os laterais subam como pontas e os pontas cortem para dentro"...'
                 className="flex-1 rounded-xl bg-[#09120E] border border-[#243B31] focus:border-emerald-400/70 focus:outline-none px-3 py-2 text-xs text-[#EDF3EF] placeholder:text-[#5B7669]"
               />
               <button
@@ -158,13 +182,27 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
             {speech.error && <div className="text-[11px] text-amber-300">{speech.error}</div>}
 
             {parsedPreview && (
-              <div className="flex items-center gap-1.5 text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/35 rounded-lg px-2.5 py-1.5">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {parsedPreview.type === 'CLEAR_ALL'
-                    ? 'Limpar todas as ordens coletivas'
-                    : `Time todo → ${parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ')}`}
-                </span>
+              <div className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/35 rounded-lg px-2.5 py-2 space-y-1">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {parsedPreview.kind === 'CLEAR_TEAM_ORDERS'
+                      ? 'Limpar todas as ordens coletivas e por setor'
+                      : 'Entendi:'}
+                  </span>
+                </div>
+                {parsedPreview.kind === 'COMPOSITE_TACTIC' && (
+                  <ul className="space-y-0.5 pl-4 list-disc">
+                    {parsedPreview.labels.map((label, idx) => (
+                      <li key={idx}>{label}</li>
+                    ))}
+                  </ul>
+                )}
+                {parsedPreview.kind === 'TEAM_ORDERS' && (
+                  <div className="pl-4">
+                    Time todo → {parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ')}
+                  </div>
+                )}
               </div>
             )}
 
@@ -174,6 +212,42 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Instruções por setor ativas */}
+          {roleDirectives.length > 0 && (
+            <div className="space-y-1.5 rounded-xl bg-[#0B1615] border border-sky-500/35 p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  Instruções por Setor Ativas ({roleDirectives.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={onClearAllDirectives}
+                  className="text-[10px] text-sky-200/80 hover:text-rose-300 cursor-pointer"
+                >
+                  Limpar setores
+                </button>
+              </div>
+              <div className="space-y-1">
+                {roleDirectives.map((dir) => (
+                  <div
+                    key={dir.id}
+                    className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg bg-[#0E2020] border border-sky-400/25 text-sky-100"
+                  >
+                    <span className="leading-snug">{dir.summary}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remover ${dir.shortLabel}`}
+                      onClick={() => onRemoveDirective(dir.id)}
+                      className="text-sky-300 hover:text-rose-300 shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-3">
             {TEAM_ORDER_GROUPS.map((grp) => {
@@ -220,8 +294,11 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3128]">
             <button
               type="button"
-              disabled={activeOrders.length === 0}
-              onClick={onClearAll}
+              disabled={activeOrders.length === 0 && roleDirectives.length === 0}
+              onClick={() => {
+                onClearAll();
+                onClearAllDirectives();
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#16251E] hover:bg-rose-950/60 disabled:opacity-35 border border-[#2B4338] text-xs text-[#C7D7CF] hover:text-rose-200 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />

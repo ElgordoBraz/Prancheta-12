@@ -277,6 +277,67 @@ export interface SandboxStats {
   awayCards: number;
 }
 
+export type RoleTargetGroup =
+  | 'FULLBACKS'
+  | 'LEFT_BACK'
+  | 'RIGHT_BACK'
+  | 'WINGERS'
+  | 'LEFT_WINGER'
+  | 'RIGHT_WINGER'
+  | 'CENTER_BACKS'
+  | 'DEFENSIVE_MIDS'
+  | 'MIDFIELDERS'
+  | 'STRIKERS';
+
+export type RoleDirectiveBehavior =
+  | 'OVERLAP_AS_WINGER'
+  | 'INVERT_INSIDE'
+  | 'STAY_WIDE'
+  | 'STAY_BACK'
+  | 'DROP_BETWEEN_CBS'
+  | 'JOIN_BOX_ATTACK'
+  | 'DROP_TO_BUILDUP'
+  | 'RUN_IN_BEHIND_GROUP'
+  | 'PRESS_HIGH_GROUP'
+  | 'TRACK_BACK_DEFENSE';
+
+export type DirectivePhase = 'ATTACK' | 'DEFENSE' | 'BOTH';
+
+export interface RoleDirective {
+  id: string;
+  targetGroup: RoleTargetGroup;
+  phase: DirectivePhase;
+  behavior: RoleDirectiveBehavior;
+  summary: string;
+  shortLabel: string;
+  rawText: string;
+  repetitions: number;
+  activatedAtSec: number;
+}
+
+export type RoleDirectiveDraft = Omit<RoleDirective, 'repetitions' | 'activatedAtSec'>;
+
+export interface OpponentProfileSummary {
+  id: string;
+  name: string;
+  shortName: string;
+  formation: string;
+  styleTitle: string;
+  scoutingNote: string;
+  jerseyPrimary: string;
+  jerseyHighlight: string;
+  jerseyRing: string;
+}
+
+export interface MatchHistoryEntry {
+  matchNumber: number;
+  opponentId: string;
+  opponentName: string;
+  opponentFormation: string;
+  homeScore: number;
+  awayScore: number;
+}
+
 export interface SandboxMatchState {
   elapsedSec: number;
   remainingSec: number;
@@ -286,6 +347,13 @@ export interface SandboxMatchState {
   speedMultiplier: 0.5 | 1 | 2;
   homeFormation: FormationId;
   activeTeamOrders: ActiveTeamOrder[];
+  roleDirectives: RoleDirective[];
+  matchNumber: number;
+  opponentIndex: number;
+  opponent: OpponentProfileSummary;
+  opponentTeamOrders: ActiveTeamOrder[];
+  opponentRoleDirectives: RoleDirective[];
+  matchHistory: MatchHistoryEntry[];
   possession: TeamSide;
   homeScore: number;
   awayScore: number;

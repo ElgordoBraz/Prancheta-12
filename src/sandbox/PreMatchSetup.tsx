@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Play, Zap } from 'lucide-react';
+import { ArrowLeftRight, Brain, Play, RefreshCw, RotateCcw, Zap } from 'lucide-react';
 import { FORMATION_LIST, movePlayerFormationPos } from './formations';
+import { countSavedMemoryItems } from './persistence';
 import {
   canvasToPitch,
   computePitchTransform,
@@ -42,6 +43,8 @@ export interface PreMatchSetupProps {
   onUpdateMatch: (next: SandboxMatchState) => void;
   onSwapPlayers: (starterId: string, benchId: string) => void;
   onSelectFreeKickTaker: (playerNumber: number) => void;
+  onCycleOpponent: () => void;
+  onResetCycle: () => void;
   onStartMatch: () => void;
 }
 
@@ -75,6 +78,8 @@ export const PreMatchSetup: React.FC<PreMatchSetupProps> = ({
   onUpdateMatch,
   onSwapPlayers,
   onSelectFreeKickTaker,
+  onCycleOpponent,
+  onResetCycle,
   onStartMatch,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -100,6 +105,11 @@ export const PreMatchSetup: React.FC<PreMatchSetupProps> = ({
   const fkCandidates = [...homeStarters]
     .filter((p) => p.role !== 'GK')
     .sort((a, b) => b.attributes.freeKick - a.attributes.freeKick);
+  const savedMemoryCount = countSavedMemoryItems(match);
+  const lastMatch =
+    match.matchHistory.length > 0
+      ? match.matchHistory[match.matchHistory.length - 1]
+      : null;
 
   useEffect(() => {
     let rafId = 0;
@@ -271,9 +281,73 @@ export const PreMatchSetup: React.FC<PreMatchSetupProps> = ({
 
       {/* Conteúdo principal: 2 colunas */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Coluna Esquerda: Formações + Prancheta PES */}
+        {/* Coluna Esquerda: Adversário + Formações + Prancheta PES */}
         <section className="flex-1 min-w-0 min-h-[280px] flex flex-col border-b lg:border-b-0 lg:border-r border-[#1D2E26]">
-          <div className="shrink-0 px-3 py-2 bg-[#0A1410] border-b border-[#1A2C23] flex flex-wrap items-center justify-between gap-2">
+          {/* Barra do Próximo Adversário + Memória do Clube */}
+          <div className="shrink-0 px-3 py-1.5 bg-[#0C1713] border-b border-[#1A2C23] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-[#14251E] border border-[#244033] text-emerald-300 shrink-0">
+                Jogo #{match.matchNumber}
+              </span>
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: match.opponent.jerseyPrimary }}
+                aria-hidden="true"
+              />
+              <span className="text-xs font-bold text-[#EDF3EF] truncate">
+                {match.opponent.name}
+              </span>
+              <span className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-black/40 border border-white/15 text-[#F1F5F9] shrink-0">
+                {match.opponent.formation}
+              </span>
+              <span
+                title={match.opponent.scoutingNote}
+                className="hidden xl:inline text-[10.5px] text-[#9BB5A8] truncate"
+              >
+                · {match.opponent.styleTitle}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {(savedMemoryCount > 0 || lastMatch) && (
+                <div
+                  data-testid="club-memory-badge"
+                  title="Táticas, escalação e aprendizados salvos automaticamente entre partidas"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-950/75 border border-sky-400/40 text-[10px] text-sky-200 font-medium"
+                >
+                  <Brain className="w-3 h-3 shrink-0" />
+                  <span>
+                    Memória: {savedMemoryCount}
+                    {lastMatch ? ` · Últ.: ${lastMatch.homeScore}×${lastMatch.awayScore}` : ''}
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                data-testid="cycle-opponent-btn"
+                onClick={onCycleOpponent}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#12221B] hover:bg-[#1A3127] border border-[#2A4638] text-[10.5px] font-semibold text-[#D6E5DD] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Trocar Rival
+              </button>
+
+              {(savedMemoryCount > 0 || lastMatch || match.matchNumber > 1) && (
+                <button
+                  type="button"
+                  onClick={onResetCycle}
+                  title="Apagar memória salva e reiniciar do Jogo #1"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#181616] hover:bg-rose-950/60 border border-[#342828] hover:border-rose-400/50 text-[10px] text-[#B8A5A5] hover:text-rose-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span className="hidden md:inline">Resetar</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="shrink-0 px-3 py-1.5 bg-[#0A1410] border-b border-[#1A2C23] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
                 Esquema:
@@ -293,7 +367,7 @@ export const PreMatchSetup: React.FC<PreMatchSetupProps> = ({
                 </button>
               ))}
             </div>
-            <span className="text-[10.5px] text-[#8DA89A]">
+            <span className="text-[10px] text-[#8DA89A]">
               Arraste os botões no campo para mudar a posição (ex.: <strong className="text-emerald-300">ME → SA</strong>)
             </span>
           </div>
