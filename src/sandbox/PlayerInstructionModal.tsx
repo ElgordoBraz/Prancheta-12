@@ -6,41 +6,7 @@ import {
 } from './situationalParser';
 import { INTENT_LABELS, STATUS_LABELS } from './tacticalCommands';
 import { ParsedRulePreview, SandboxMatchState, SandboxPlayer } from './types';
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  0: SpeechRecognitionAlternativeLike;
-  isFinal: boolean;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
+import { useContinuousSpeech } from './useContinuousSpeech';
 
 export interface PlayerInstructionModalProps {
   player: SandboxPlayer;
@@ -64,80 +30,33 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
   onClose,
 }) => {
   const [inputText, setInputText] = useState('');
-  const [listening, setListening] = useState(false);
-  const [speechError, setSpeechError] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
+  const speech = useContinuousSpeech({
+    onFinalTranscript: (chunk) => {
+      setInputText((prev) => (prev.trim() ? `${prev.trim()} ${chunk}` : chunk));
+    },
+  });
+
   const suggestions = useMemo(
     () => getSuggestedPromptsForRole(player.role, player.number),
     [player.role, player.number]
   );
 
+  const combinedText = speech.interimText
+    ? inputText.trim()
+      ? `${inputText.trim()} ${speech.interimText}`
+      : speech.interimText
+    : inputText;
+
   const parsedPreview = useMemo(
-    () => parseSituationalInstruction(inputText, player.number, state),
-    [inputText, player.number, state]
+    () => parseSituationalInstruction(combinedText, player.number, state),
+    [combinedText, player.number, state]
   );
 
   useEffect(() => {
     inputRef.current?.focus();
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore stop errors on unmount
-      }
-    };
   }, []);
-
-  const toggleListening = () => {
-    setSpeechError(null);
-    if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setListening(false);
-      return;
-    }
-
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setSpeechError('Seu navegador não suporta voz nativa. Digite a instrução abaixo.');
-      return;
-    }
-
-    try {
-      const rec = new Ctor();
-      rec.lang = 'pt-BR';
-      rec.interimResults = true;
-      rec.continuous = false;
-
-      rec.onresult = (event) => {
-        let full = '';
-        for (let i = 0; i < event.results.length; i++) {
-          full += event.results[i][0].transcript + ' ';
-        }
-        setInputText(full.trim());
-      };
-      rec.onerror = () => {
-        setSpeechError('Não consegui ouvir agora. Tente novamente ou digite.');
-        setListening(false);
-      };
-      rec.onend = () => {
-        setListening(false);
-      };
-
-      recognitionRef.current = rec;
-      setListening(true);
-      rec.start();
-    } catch {
-      setSpeechError('Erro ao iniciar microfone. Verifique a permissão ou digite.');
-      setListening(false);
-    }
-  };
 
   const handleApply = () => {
     if (!parsedPreview) return;
@@ -163,7 +82,6 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
       }}
     >
       <div className="w-full max-w-md rounded-2xl bg-[#101B16] border border-[#2B4338] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Cabeçalho do jogador */}
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#1E3128] bg-[#0B1410]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-emerald-500 text-[#06130E] font-display font-extrabold text-2xl border-2 border-emerald-200">
@@ -203,7 +121,6 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
           </button>
         </div>
 
-        {/* Corpo */}
         <div className="p-4 space-y-3.5 overflow-y-auto">
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -216,17 +133,17 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
 
               <button
                 type="button"
-                onClick={toggleListening}
+                onClick={speech.toggle}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                  listening
+                  speech.listening
                     ? 'bg-rose-500 text-white animate-pulse'
-                    : speechSupported
+                    : speech.supported
                       ? 'bg-sky-500/20 border border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
                       : 'bg-zinc-800 border border-zinc-600/50 text-zinc-400'
                 }`}
               >
-                {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                {listening ? 'Ouvindo...' : 'Falar (PT-BR)'}
+                {speech.listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {speech.listening ? 'Mic aberto (fechar)' : 'Falar (contínuo)'}
               </button>
             </div>
 
@@ -234,7 +151,7 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
               ref={inputRef}
               id="situational-rule-input"
               rows={2}
-              value={inputText}
+              value={combinedText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -246,11 +163,10 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
               className="w-full rounded-xl bg-[#09120E] border border-[#243B31] focus:border-emerald-400/70 focus:outline-none px-3 py-2 text-xs text-[#EDF3EF] placeholder:text-[#5B7669] resize-none"
             />
 
-            {speechError && (
-              <div className="text-[11px] text-amber-300">{speechError}</div>
+            {speech.error && (
+              <div className="text-[11px] text-amber-300">{speech.error}</div>
             )}
 
-            {/* Chips rápidos de exemplo */}
             <div className="flex flex-wrap gap-1.5">
               {suggestions.map((sug) => (
                 <button
@@ -265,8 +181,7 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
             </div>
           </div>
 
-          {/* Preview traduzido em tempo real */}
-          {inputText.trim().length > 0 && (
+          {combinedText.trim().length > 0 && (
             <div
               className={`rounded-xl border px-3 py-2.5 text-xs ${
                 parsedPreview
@@ -295,7 +210,6 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
             </div>
           )}
 
-          {/* Feedback de aplicação (filtro de QI Tático / Anti-cheese) */}
           {lastFeedback && (
             <div
               data-testid="rule-feedback-banner"
@@ -313,7 +227,6 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
             </div>
           )}
 
-          {/* Botão Aplicar */}
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -332,7 +245,6 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
             </button>
           </div>
 
-          {/* Memória atual do jogador (regras situacionais + setas com contexto automático) */}
           {(player.situationalRules.length > 0 || player.learnedInstructions.length > 0) && (
             <div className="pt-2 border-t border-[#1E3128] space-y-2">
               <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#7FA090]">
@@ -378,7 +290,7 @@ export const PlayerInstructionModal: React.FC<PlayerInstructionModalProps> = ({
                     className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0A1410] border border-[#20362C] text-[11px]"
                   >
                     <div className="min-w-0">
-                      <div className="text-[#E2EFE8] font-medium truncate">
+                      <div className="text-[#E2EFE8] font-medium leading-snug">
                         Seta: {INTENT_LABELS[instr.intent]} ·{' '}
                         <span className="text-[#9AB5A8]">{instr.situation.summaryLabel}</span>
                       </div>

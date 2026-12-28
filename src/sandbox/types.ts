@@ -1,10 +1,12 @@
-export const PITCH_WIDTH = 100;
-export const PITCH_HEIGHT = 65;
+export const PITCH_WIDTH = 105;
+export const PITCH_HEIGHT = 68;
+export const PITCH_MID_X = PITCH_WIDTH / 2; // 52.5
+export const PITCH_MID_Y = PITCH_HEIGHT / 2; // 34
 export const SANDBOX_MATCH_DURATION_SEC = 120; // 2 minutos reais
-export const GOAL_TOP_Y = 27.5;
-export const GOAL_BOTTOM_Y = 37.5;
-export const PLAYER_RADIUS = 1.85;
-export const BALL_RADIUS = 0.85;
+export const GOAL_TOP_Y = 30.34; // 34 - 3.66 (largura FIFA exata: 7.32m)
+export const GOAL_BOTTOM_Y = 37.66; // 34 + 3.66
+export const PLAYER_RADIUS = 0.95;
+export const BALL_RADIUS = 0.45;
 
 export type TeamSide = 'HOME' | 'AWAY';
 export type TacticalPhase = 'ATTACK' | 'DEFENSE';
@@ -18,6 +20,27 @@ export type FormationId =
   | '4-1-4-1';
 
 export type InteractionMode = 'FORMATION' | 'TACTICS';
+
+export type TeamOrderId =
+  | 'HIGH_PRESS'
+  | 'LOW_BLOCK'
+  | 'COMPACT_CENTER'
+  | 'WIDE_PLAY'
+  | 'POSSESSION_SHORT'
+  | 'FAST_COUNTER'
+  | 'ALL_OUT_ATTACK'
+  | 'PROTECT_BOX';
+
+export type TeamOrderGroup = 'HEIGHT' | 'WIDTH' | 'TEMPO';
+
+export interface ActiveTeamOrder {
+  id: TeamOrderId;
+  label: string;
+  shortLabel: string;
+  group: TeamOrderGroup;
+  repetitions: number;
+  activatedAtSec: number;
+}
 
 export type BallZoneBucket =
   | 'OWN_THIRD'
@@ -224,6 +247,7 @@ export interface SandboxMatchState {
   finished: boolean;
   speedMultiplier: 0.5 | 1 | 2;
   homeFormation: FormationId;
+  activeTeamOrders: ActiveTeamOrder[];
   possession: TeamSide;
   homeScore: number;
   awayScore: number;
@@ -237,7 +261,7 @@ export interface SandboxMatchState {
   stats: SandboxStats;
 }
 
-// Contrato reservado para plugar Web Speech API + parser gratuito na V1
+// Contrato reservado para plugar IA local ou Web Speech API
 export interface VoiceCommandAdapter {
   parseTranscript(transcript: string, state: SandboxMatchState): TacticalCommand | null;
 }

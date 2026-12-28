@@ -42,9 +42,9 @@ export const STATUS_LABELS: Record<ComprehensionStatus, string> = {
 };
 
 export function getBallZoneBucket(ballPos: Vec2): BallZoneBucket {
-  if (ballPos.x < 33) return 'OWN_THIRD';
-  const lane = ballPos.y < 22 ? 'LEFT' : ballPos.y > 43 ? 'RIGHT' : 'CENTER';
-  if (ballPos.x < 67) {
+  if (ballPos.x < 35) return 'OWN_THIRD';
+  const lane = ballPos.y < 22.6 ? 'LEFT' : ballPos.y > 45.3 ? 'RIGHT' : 'CENTER';
+  if (ballPos.x < 70) {
     return `MID_${lane}` as BallZoneBucket;
   }
   return `FINAL_${lane}` as BallZoneBucket;

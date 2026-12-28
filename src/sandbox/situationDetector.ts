@@ -2,6 +2,7 @@ import {
   BallZoneBucket,
   OrderTargetMode,
   PITCH_HEIGHT,
+  PITCH_MID_Y,
   PITCH_WIDTH,
   SandboxMatchState,
   SandboxPlayer,
@@ -33,7 +34,7 @@ export function countHomeDefendersBetweenBallAndGoal(state: SandboxMatchState): 
   let count = 0;
   for (const p of state.players) {
     if (p.side !== 'HOME' || p.number === 1) continue;
-    if (p.pos.x < state.ball.pos.x + 4 && Math.abs(p.pos.y - state.ball.pos.y) < 18) {
+    if (p.pos.x < state.ball.pos.x + 4 && Math.abs(p.pos.y - state.ball.pos.y) < 19) {
       count += 1;
     }
   }
@@ -45,7 +46,7 @@ export function isGkExposed1v1(state: SandboxMatchState): boolean {
     state.possession === 'AWAY' ||
     (state.ball.mode === 'LOOSE' && state.ball.lastTouchSide === 'AWAY');
   if (!awayThreatening) return false;
-  if (state.ball.pos.x >= 34) return false;
+  if (state.ball.pos.x >= 36) return false;
   return countHomeDefendersBetweenBallAndGoal(state) <= 1;
 }
 
@@ -69,20 +70,20 @@ export function captureSituationSnapshot(
   if (
     phase === 'DEFENSE' &&
     isGkExposed1v1(state) &&
-    (targetPoint.x < 34 || targetPoint.x < player.pos.x - 4)
+    (targetPoint.x < 36 || targetPoint.x < player.pos.x - 4)
   ) {
     tag = 'GK_EXPOSED_1V1';
     resolvedIntent = 'COVER_GK';
     targetMode = 'DYNAMIC_COVER_CARRIER';
-  } else if (phase === 'DEFENSE' && state.ball.pos.x < 28 && targetPoint.x < 34) {
+  } else if (phase === 'DEFENSE' && state.ball.pos.x < 30 && targetPoint.x < 36) {
     tag = 'BOX_EMERGENCY_DEFENSE';
     resolvedIntent = 'COVER_GK';
     targetMode = 'DYNAMIC_COVER_CARRIER';
-  } else if (phase === 'DEFENSE' && state.ball.pos.x > 64) {
+  } else if (phase === 'DEFENSE' && state.ball.pos.x > 68) {
     tag = 'HIGH_PRESS_BUILDUP';
     resolvedIntent = 'PRESS_TARGET';
     targetMode = 'RELATIVE_TO_BALL';
-  } else if (phase === 'ATTACK' && baseIntent === 'RUN_CHANNEL' && state.ball.pos.x < 50) {
+  } else if (phase === 'ATTACK' && baseIntent === 'RUN_CHANNEL' && state.ball.pos.x < 52.5) {
     tag = 'TRANSITION_COUNTER_RUN';
     resolvedIntent = 'RUN_CHANNEL';
     targetMode = 'BLENDED_TARGET';
@@ -122,27 +123,26 @@ export function matchesSituationSnapshot(
 
   switch (snapshot.tag) {
     case 'GK_EXPOSED_1V1':
-      // Estrito: só volta a cobrir se o goleiro estiver novamente no 1x1!
       return isGkExposed1v1(state);
     case 'BOX_EMERGENCY_DEFENSE':
       return (
-        state.ball.pos.x < 28 &&
-        Math.abs(state.ball.pos.y - snapshot.ballPos.y) <= 18
+        state.ball.pos.x < 30 &&
+        Math.abs(state.ball.pos.y - snapshot.ballPos.y) <= 19
       );
     case 'HIGH_PRESS_BUILDUP':
-      return state.ball.pos.x > 62;
+      return state.ball.pos.x > 65;
     case 'TRANSITION_COUNTER_RUN':
-      return state.ball.pos.x > 18 && state.ball.pos.x < 58;
+      return state.ball.pos.x > 18 && state.ball.pos.x < 60;
     case 'ATTACK_CHANNEL_BEHIND_LINE':
       return (
         areBucketsCompatibleFn(snapshot.ballBucket, currentBucket) &&
-        dist(state.ball.pos, snapshot.ballPos) <= 28
+        dist(state.ball.pos, snapshot.ballPos) <= 29
       );
     case 'SUPPORT_CARRIER_SHORT':
-      return dist(state.ball.pos, snapshot.ballPos) <= 22;
+      return dist(state.ball.pos, snapshot.ballPos) <= 23;
     case 'STRUCTURAL_POSITION_SHIFT':
       return (
-        dist(state.ball.pos, snapshot.ballPos) <= 18 &&
+        dist(state.ball.pos, snapshot.ballPos) <= 19 &&
         Math.abs(countHomeDefendersBetweenBallAndGoal(state) - snapshot.defendersBehindBall) <= 2
       );
     default:
@@ -159,8 +159,8 @@ export function resolveDynamicOrderTarget(
 ): Vec2 {
   if (targetMode === 'DYNAMIC_COVER_CARRIER') {
     return {
-      x: clamp(state.ball.pos.x - 4.5, 6.5, 29),
-      y: clamp(state.ball.pos.y * 0.72 + 32.5 * 0.28, 12, 53),
+      x: clamp(state.ball.pos.x - 4.5, 6.5, 31),
+      y: clamp(state.ball.pos.y * 0.72 + PITCH_MID_Y * 0.28, 12, PITCH_HEIGHT - 12),
     };
   }
   if (targetMode === 'RELATIVE_TO_BALL') {
