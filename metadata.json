@@ -1,0 +1,6 @@
+{
+  "name": "Prancheta 12 — Manager Territorial",
+  "description": "Protótipo offline de Manager de Futebol Territorial em 12 zonas com Leilão contra bots, negociação de contratos e Mini-Copa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
