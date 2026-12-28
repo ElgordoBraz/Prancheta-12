@@ -398,6 +398,11 @@ export interface SandboxMatchState {
   ball: BallState;
   decisionTimer: number;
   tackleCooldown: number;
+  lastPasserId: string | null;
+  lastPasserPos: Vec2 | null;
+  lastPassTimeSec: number;
+  stagnantPassCount: number;
+  lastPassBallX: number | null;
   restartTimer: number;
   pendingRestart: PendingRestart | null;
   goalBanner: { side: TeamSide; timer: number } | null;

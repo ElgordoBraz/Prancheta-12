@@ -425,27 +425,11 @@ export function computeBaseAnchor(
   const hy = player.tacticalHomePos.y;
   const ownSideDepth = isHome ? hx : PITCH_WIDTH - hx;
 
-  const isDefaultWing11 =
-    isHome &&
-    player.number === 11 &&
-    !player.customPositioned &&
-    player.tacticalHomePos.y <= 12 &&
-    attacking &&
-    matchingDirectives.length === 0;
-
-  let baseX: number;
-  let baseY: number;
-
-  if (isDefaultWing11) {
-    baseX = clamp(ballPos.x + 3.5, 46, 75);
-    baseY = clamp(9 + (ballPos.y - PITCH_MID_Y) * 0.08, 5.5, 13);
-  } else {
-    // Linhas de defesa e meio sobem juntas no ataque e comprimem de forma coesa sem a bola
-    const attackPush = ownSideDepth >= 58 ? 8.5 : ownSideDepth >= 38 ? 10.5 : 11.5;
-    const defRetreat = ownSideDepth >= 58 ? 13.5 : ownSideDepth >= 38 ? 7.5 : 3.5;
-    baseX = attacking ? hx + attackDir * attackPush : hx - attackDir * defRetreat;
-    baseY = hy;
-  }
+  // Linhas de defesa e meio sobem juntas no ataque e comprimem de forma coesa sem a bola
+  const attackPush = ownSideDepth >= 58 ? 11.5 : ownSideDepth >= 38 ? 13.0 : 12.0;
+  const defRetreat = ownSideDepth >= 58 ? 13.5 : ownSideDepth >= 38 ? 7.5 : 3.5;
+  let baseX = attacking ? hx + attackDir * attackPush : hx - attackDir * defRetreat;
+  let baseY = hy;
 
   let hasLowBlockOrder = false;
   for (const order of activeTeamOrders) {
@@ -560,13 +544,6 @@ export function computeBaseAnchor(
       case 'NO_LONG_SHOTS':
         break;
     }
-  }
-
-  if (isDefaultWing11) {
-    return {
-      x: clamp(baseX, 4.5, PITCH_WIDTH - 4.5),
-      y: clamp(baseY, 4.5, PITCH_HEIGHT - 4.5),
-    };
   }
 
   let finalX = clamp(baseX + shiftX, 6.5, PITCH_WIDTH - 6.5);

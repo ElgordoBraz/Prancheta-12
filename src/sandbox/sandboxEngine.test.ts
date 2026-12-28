@@ -1455,4 +1455,273 @@ test('Bloco 3: all 5 opponent blocks stay compact outside own penalty box at mid
   assert.ok(distinctTargets.size >= 5, `Expected organic target variation across triggers, got ${distinctTargets.size} unique targets`);
 });
 
+test('anti-ping-pong penalizes immediate return to stationary passer but allows real 1-2 wall pass', () => {
+  const base = createSandboxMatch();
+
+  // Caso A: #10 tocou para #11 há 0.8s e ficou parado em (50, 34). #9 está aberto à frente em (66, 32).
+  // #11 NÃO deve devolver imediatamente para #10.
+  const noOneTwo: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    elapsedSec: 12.0,
+    possession: 'HOME',
+    decisionTimer: 0,
+    tackleCooldown: 1,
+    lastPasserId: 'home_10',
+    lastPasserPos: { x: 50, y: 34 },
+    lastPassTimeSec: 11.2,
+    stagnantPassCount: 1,
+    lastPassBallX: 50,
+    players: base.players.map((p) => {
+      if (p.side === 'HOME' && p.number === 11) return { ...p, pos: { x: 54, y: 18 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 50, y: 34 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 66, y: 32 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 18, y: p.pos.y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.role === 'GK') return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY') return { ...p, pos: { x: 84, y: 52 }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+    ball: {
+      ...base.ball,
+      pos: { x: 55.2, y: 18 },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_11',
+      lastTouchSide: 'HOME',
+    },
+  };
+  const afterNoOneTwo = stepSandboxMatch(noOneTwo, 1 / 30, () => 0.5);
+  assert.notEqual(
+    afterNoOneTwo.ball.passTargetId,
+    'home_10',
+    'Expected anti-ping-pong penalty to block pass back to stationary #10'
+  );
+
+  // Caso B: #10 avançou +12m após o passe (tabela real 1-2 em (62, 28)) e há marcadores bloqueando #9.
+  // #11 DEVE reconhecer a tabela e devolver na frente para #10.
+  const cleanOneTwo: SandboxMatchState = {
+    ...noOneTwo,
+    players: noOneTwo.players.map((p) => {
+      if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 62, y: 28 }, vel: { x: 4, y: 0 } };
+      if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 66, y: 38 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 5) return { ...p, pos: { x: 63, y: 36 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 3) return { ...p, pos: { x: 66, y: 37 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.number === 4) return { ...p, pos: { x: 66, y: 39 }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+  };
+  const afterOneTwo = stepSandboxMatch(cleanOneTwo, 1 / 30, () => 0.5);
+  assert.equal(
+    afterOneTwo.ball.passTargetId,
+    'home_10',
+    'Expected #11 to complete real 1-2 wall pass to advancing #10'
+  );
+  assert.equal(afterOneTwo.players.find((p) => p.id === 'home_11')!.activeRuleHint, 'Tabela 1-2');
+});
+
+test('impatience factor boosts vertical progression and switch after 3+ stagnant passes', () => {
+  const base = createSandboxMatch();
+  const state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    elapsedSec: 20,
+    possession: 'HOME',
+    decisionTimer: 0,
+    tackleCooldown: 1,
+    stagnantPassCount: 3,
+    lastPassBallX: 48,
+    players: base.players.map((p) => {
+      if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 48, y: 20 }, vel: { x: 0, y: 0 } };
+      // Colega lateral (mesma altura X, lado próximo)
+      if (p.side === 'HOME' && p.number === 8) return { ...p, pos: { x: 49, y: 32 }, vel: { x: 0, y: 0 } };
+      // Colega vertical à frente
+      if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 63, y: 24 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 18, y: p.pos.y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.role === 'GK') return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY') return { ...p, pos: { x: 82, y: 54 }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+    ball: {
+      ...base.ball,
+      pos: { x: 49.2, y: 20 },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_10',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  const after = stepSandboxMatch(state, 1 / 30, () => 0.5);
+  assert.equal(after.ball.mode, 'IN_FLIGHT');
+  assert.equal(after.ball.passTargetId, 'home_9', 'Expected impatient carrier to prioritize vertical pass over sideways option');
+  assert.equal(after.stagnantPassCount, 0, 'Expected progressive vertical pass to reset stagnantPassCount');
+});
+
+test('carrier with open space ahead defaults to carrying forward instead of sideways pass', () => {
+  const base = createSandboxMatch();
+  let state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    decisionTimer: 0,
+    tackleCooldown: 1,
+    players: base.players.map((p) => {
+      if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 50, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      // Colega lateral livre (não progressivo)
+      if (p.side === 'HOME' && p.number === 11) return { ...p, pos: { x: 51, y: 14 }, vel: { x: 0, y: 0 } };
+      if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 18, y: p.pos.y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY' && p.role === 'GK') return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+      if (p.side === 'AWAY') return { ...p, pos: { x: 76, y: p.pos.y }, vel: { x: 0, y: 0 } };
+      return p;
+    }),
+    ball: {
+      ...base.ball,
+      pos: { x: 51.2, y: PITCH_MID_Y },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_10',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  state = stepSandboxMatch(state, 1 / 30, () => 0.5);
+  assert.equal(state.ball.mode, 'CARRIED', 'Expected carrier with clear space ahead to keep carrying instead of passing sideways');
+  assert.equal(state.ball.carrierId, 'home_10');
+  assert.equal(state.players.find((p) => p.id === 'home_10')!.activeRuleHint, 'Avançando');
+
+  for (let i = 0; i < 20; i++) {
+    state = stepSandboxMatch(state, 1 / 30, () => 0.5);
+  }
+  const p10 = state.players.find((p) => p.id === 'home_10')!;
+  assert.ok(p10.pos.x > 54.0, `Expected carrier #10 to drive aggressively forward past x=54, got x=${p10.pos.x.toFixed(1)}`);
+});
+
+test('dynamic off-ball movement unmarks teammate from cover shadow, attacks depth, and stretches width', () => {
+  const base = createSandboxMatch();
+  const basePlayers = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 50, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 8) return { ...p, pos: { x: 62, y: PITCH_MID_Y }, vel: { x: 0, y: 0 }, tacticalHomePos: { x: 49, y: PITCH_MID_Y }, memoryCooldown: 5 };
+    if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 62, y: 36 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 11) return { ...p, pos: { x: 48, y: 18 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 7) return { ...p, pos: { x: 48, y: 50 }, vel: { x: 0, y: 0 } };
+    // Marcador rival diretamente na linha de passe entre #10 (50, 34) e #8 (62, 34), a 7.5m para não acionar apoio sob pressão
+    if (p.side === 'AWAY' && p.number === 5) return { ...p, pos: { x: 57.5, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY' && p.role === 'GK') return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY' && p.number === 3) return { ...p, pos: { x: 78, y: 26 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY' && p.number === 4) return { ...p, pos: { x: 78, y: 42 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY') return { ...p, pos: { x: 82, y: p.pos.y }, vel: { x: 0, y: 0 } };
+    return p;
+  });
+
+  let state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    decisionTimer: 2.0,
+    tackleCooldown: 2.0,
+    players: basePlayers,
+    ball: {
+      ...base.ball,
+      pos: { x: 51.2, y: PITCH_MID_Y },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_10',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  for (let i = 0; i < 18; i++) {
+    state = stepSandboxMatch(state, 1 / 30, () => 0.5);
+  }
+
+  const p8 = state.players.find((p) => p.id === 'home_8')!;
+  const p9 = state.players.find((p) => p.id === 'home_9')!;
+  const p11 = state.players.find((p) => p.id === 'home_11')!;
+  const p7 = state.players.find((p) => p.id === 'home_7')!;
+
+  assert.ok(
+    Math.abs(p8.pos.y - PITCH_MID_Y) > 1.8,
+    `Expected #8 to step laterally out of cover shadow, got y=${p8.pos.y.toFixed(2)}`
+  );
+  assert.ok(
+    p9.pos.x > 65.5,
+    `Expected #9 to attack depth behind opponent line, got x=${p9.pos.x.toFixed(2)}`
+  );
+  assert.ok(
+    p11.pos.y < 16.5 && p11.pos.x > 50,
+    `Expected #11 to stretch wide & project forward, got (${p11.pos.x.toFixed(1)}, ${p11.pos.y.toFixed(1)})`
+  );
+  assert.ok(
+    p7.pos.y > 51.5 && p7.pos.x > 50,
+    `Expected #7 to stretch wide & project forward, got (${p7.pos.x.toFixed(1)}, ${p7.pos.y.toFixed(1)})`
+  );
+});
+
+test('full 2-minute matches show near-zero A<->B ping-pong loops and healthy offensive telemetry', () => {
+  for (const seed of [42, 123]) {
+    const rng = makeRng(seed);
+    let state: SandboxMatchState = {
+      ...createSandboxMatch(0),
+      paused: false,
+      hasStarted: true,
+    };
+
+    let lastPass: { from: string; to: string; fromX: number; time: number; side: 'HOME' | 'AWAY' } | null = null;
+    let totalPasses = 0;
+    let pingPongLoops = 0;
+    let steps = 0;
+
+    while (!state.finished && steps < 4200) {
+      const prevCarrierId = state.ball.carrierId;
+      const prevCarrier = prevCarrierId ? state.players.find((p) => p.id === prevCarrierId) : null;
+      const prevMode = state.ball.mode;
+      const prevTime = state.elapsedSec;
+      state = stepSandboxMatch(state, 1 / 30, rng);
+      steps += 1;
+
+      if (
+        prevMode === 'CARRIED' &&
+        prevCarrier &&
+        state.ball.mode === 'IN_FLIGHT' &&
+        !state.ball.isShot &&
+        state.ball.passTargetId
+      ) {
+        totalPasses += 1;
+        const toId = state.ball.passTargetId;
+        const toPlayer = state.players.find((p) => p.id === toId);
+        const attDir = prevCarrier.side === 'HOME' ? 1 : -1;
+
+        if (
+          lastPass &&
+          lastPass.side === prevCarrier.side &&
+          lastPass.from === toId &&
+          lastPass.to === prevCarrier.id &&
+          prevTime - lastPass.time <= 3.2 &&
+          toPlayer &&
+          (toPlayer.pos.x - lastPass.fromX) * attDir < 7.5
+        ) {
+          pingPongLoops += 1;
+        }
+        lastPass = {
+          from: prevCarrier.id,
+          to: toId,
+          fromX: prevCarrier.pos.x,
+          time: prevTime,
+          side: prevCarrier.side,
+        };
+      }
+    }
+
+    assert.equal(state.finished, true);
+    assert.ok(totalPasses >= 15, `Seed ${seed}: expected active passing match, got ${totalPasses} passes`);
+    assert.ok(
+      pingPongLoops <= 2,
+      `Seed ${seed}: expected <= 2 static ping-pong loops, got ${pingPongLoops}/${totalPasses}`
+    );
+  }
+});
 

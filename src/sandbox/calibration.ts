@@ -118,3 +118,43 @@ export const SET_PIECE_CALIBRATION = {
   forcedClearanceOutChance: 0.36,
 } as const;
 
+export const OFFENSIVE_AI_CALIBRATION = {
+  // 1. Anti-ping-pong e ritmo de passe
+  pingPongCooldownSec: 3.2,
+  pingPongOneTwoAdvanceM: 7.5,
+  pingPongPenalty: 48,
+  pingPongUnderPressurePenalty: 22,
+  oneTwoBonus: 14,
+  stagnantTerritoryGainM: 6.5,
+  impatiencePassThreshold: 3,
+  impatienceVerticalBonus: 18,
+  impatienceSwitchBonus: 16,
+  impatienceSidewaysPenalty: 14,
+
+  // 2. Valor de zona (xT) e progressão
+  xtGainWeight: 52,
+  lineBreakLateralBandM: 16.0,
+  lineBreakPerDefenderBonus: 9.5,
+  lineBreakMaxBonus: 24,
+  boxEntryBonus: 18,
+  boxCutbackBonus: 12,
+  congestedSwitchBonus: 20,
+  opennessWeight: 1.05,
+
+  // 3. Condução para atrair marcação
+  frontConeLengthM: 12.0,
+  frontConeHalfWidthM: 5.5,
+  openSpacePassThreshold: 40,
+  openSpaceAdvantageousPassThreshold: 32,
+  openSpaceCarrySpeedFactor: 0.94,
+  impatientCarrySpeedFactor: 0.98,
+
+  // 4. Movimentação dinâmica sem bola
+  shadowBlockDistM: 2.8,
+  unmarkShiftM: 7.0,
+  tightMarkerDistM: 3.6,
+  depthRunnerCarrierSpaceM: 4.5,
+  widthStretchPushX: 11.0,
+  postPassMoveWindowSec: 2.6,
+  postPassAdvanceX: 10.5,
+} as const;

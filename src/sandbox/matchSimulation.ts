@@ -2,6 +2,7 @@ import {
   BALL_PHYSICS_CALIBRATION,
   DECISION_CALIBRATION,
   OFFBALL_RUN_TRIGGERS,
+  OFFENSIVE_AI_CALIBRATION,
   SET_PIECE_CALIBRATION,
 } from './calibration';
 import {
@@ -47,6 +48,14 @@ import {
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
+
+const RESET_PASS_RHYTHM = {
+  lastPasserId: null as string | null,
+  lastPasserPos: null as Vec2 | null,
+  lastPassTimeSec: -10,
+  stagnantPassCount: 0,
+  lastPassBallX: null as number | null,
+};
 
 function dist(a: Vec2, b: Vec2): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -146,6 +155,7 @@ export function createSandboxMatch(opponentIndex = 0): SandboxMatchState {
     },
     decisionTimer: 0.24,
     tackleCooldown: 0.4,
+    ...RESET_PASS_RHYTHM,
     restartTimer: 0,
     pendingRestart: null,
     goalBanner: null,
@@ -294,6 +304,53 @@ function getActiveSituationalRule(
       .filter((r) => r.action === action && (r.status === 'LEARNED' || r.status === 'PARTIAL'))
       .sort((a, b) => (a.status === 'LEARNED' ? -1 : b.status === 'LEARNED' ? 1 : 0))[0] ?? null
   );
+}
+
+function computeZoneThreat(pos: Vec2, side: TeamSide): number {
+  const attackX = side === 'HOME' ? pos.x : PITCH_WIDTH - pos.x;
+  const absY = Math.abs(pos.y - PITCH_MID_Y);
+  const xNorm = clamp(attackX / PITCH_WIDTH, 0, 1);
+  let xt = 0.02 + Math.pow(xNorm, 2.2) * 0.42;
+
+  if (attackX >= 74 && attackX < 89 && absY < 14) {
+    // Zona 14 (central na entrada da área)
+    xt += 0.14 * (1 - absY / 14);
+  }
+  if (attackX >= 88.5 && absY <= 20.16) {
+    // Grande área adversária
+    xt += 0.32 * Math.max(0.15, 1 - absY / 24) + ((attackX - 88.5) / 16.5) * 0.16;
+  } else if (attackX >= 80 && absY >= 16 && absY <= 31) {
+    // Bolsões de cruzamento no terço final
+    xt += 0.08;
+  }
+  if (attackX < 20) {
+    xt -= 0.02;
+  }
+  return clamp(xt, 0.01, 1.0);
+}
+
+function hasOpenFrontSpace(
+  carrier: SandboxPlayer,
+  opponents: SandboxPlayer[],
+  attackDir: number,
+  distToGoal: number,
+  nearestOppDist: number
+): boolean {
+  if (carrier.role === 'GK' || distToGoal <= 18 || nearestOppDist <= 5.2) {
+    return false;
+  }
+  for (const opp of opponents) {
+    if (opp.role === 'GK') continue;
+    const dxAhead = (opp.pos.x - carrier.pos.x) * attackDir;
+    if (
+      dxAhead >= -0.8 &&
+      dxAhead <= OFFENSIVE_AI_CALIBRATION.frontConeLengthM &&
+      Math.abs(opp.pos.y - carrier.pos.y) <= OFFENSIVE_AI_CALIBRATION.frontConeHalfWidthM
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function chooseCarrierAction(
@@ -518,12 +575,34 @@ function chooseCarrierAction(
     };
   }
 
-  // 2. Avaliar passes (com variação real de WIDE_PLAY / COMPACT_CENTER / virada / overlap)
+  // 2. Avaliar passes (anti-ping-pong, impaciência, xT, quebra de linha, entrada na área e viradas)
+  const oppSide: TeamSide = carrier.side === 'HOME' ? 'AWAY' : 'HOME';
+  const carrierXT = computeZoneThreat(carrier.pos, carrier.side);
+  const carrierInOppBox = isInsidePenaltyBox(carrier.pos, oppSide);
+  const frontSpaceClear = hasOpenFrontSpace(carrier, opponents, attackDir, distToGoal, nearestOppDist);
+  const carrierLaneCongestion = opponents.filter(
+    (opp) =>
+      opp.role !== 'GK' &&
+      dist(opp.pos, carrier.pos) < 15 &&
+      Math.abs(opp.pos.y - carrier.pos.y) < 14
+  ).length;
+  const sinceLastPass = state.elapsedSec - (state.lastPassTimeSec ?? -10);
+  const stagnantCount = state.stagnantPassCount ?? 0;
+  const impatient = stagnantCount >= OFFENSIVE_AI_CALIBRATION.impatiencePassThreshold;
+  const impatienceScale = impatient ? Math.min(2.0, 1 + (stagnantCount - 2) * 0.35) : 0;
+
   let bestTeammate: SandboxPlayer | null = null;
   let bestScore = -Infinity;
   let bestPassTarget: Vec2 = carrier.pos;
   let bestLaneRisk = 0;
   let bestIsSwitch = false;
+  let bestPassProgress = 0;
+  let bestLineBreakBonus = 0;
+  let bestXtGain = 0;
+  let bestTargetInOppBox = false;
+  let bestMateWide = false;
+  let bestIsRealOneTwo = false;
+  let bestIsDepthThreat = false;
 
   for (const mate of teammates) {
     if (mate.role === 'GK' && distToGoal < 74) continue;
@@ -548,6 +627,13 @@ function chooseCarrierAction(
     // Jogadores de QI alto evitam passar em impedimento óbvio
     const offsidePenalty = offsideNow ? (carrier.attributes.tacticalIQ >= 65 ? 36 : 12) : 0;
 
+    const isDynamicDepthRun =
+      !isMakingChannelRun &&
+      ['CA', 'SA', 'PE', 'PD'].includes(mate.role) &&
+      mate.vel.x * attackDir > 3.2 &&
+      progress >= 9 &&
+      !offsideNow;
+
     const passSpeed = 17 + (carrier.attributes.passing / 100) * 7.5;
     const flightTime = clamp(d / passSpeed, 0.25, 1.5);
     const leadTarget: Vec2 = isMakingChannelRun
@@ -555,10 +641,15 @@ function chooseCarrierAction(
           x: clamp(mate.pos.x + mate.vel.x * flightTime * 0.8 + attackDir * 2.2, 4, PITCH_WIDTH - 4),
           y: clamp(mate.pos.y + mate.vel.y * flightTime * 0.6, 4, PITCH_HEIGHT - 4),
         }
-      : {
-          x: clamp(mate.pos.x + mate.vel.x * flightTime * 0.3, 4, PITCH_WIDTH - 4),
-          y: clamp(mate.pos.y + mate.vel.y * flightTime * 0.3, 4, PITCH_HEIGHT - 4),
-        };
+      : isDynamicDepthRun
+        ? {
+            x: clamp(mate.pos.x + mate.vel.x * flightTime * 0.62 + attackDir * 1.6, 4, PITCH_WIDTH - 4),
+            y: clamp(mate.pos.y + mate.vel.y * flightTime * 0.45, 4, PITCH_HEIGHT - 4),
+          }
+        : {
+            x: clamp(mate.pos.x + mate.vel.x * flightTime * 0.3, 4, PITCH_WIDTH - 4),
+            y: clamp(mate.pos.y + mate.vel.y * flightTime * 0.3, 4, PITCH_HEIGHT - 4),
+          };
 
     let laneRisk = 0;
     for (const opp of opponents) {
@@ -574,11 +665,95 @@ function chooseCarrierAction(
       if (od < minMateOppDist) minMateOppDist = od;
     }
 
-    const openness = clamp(minMateOppDist, 0, 14) * 2.0;
-    const channelBonus = isMakingChannelRun ? 40 : 0;
-    const visionBonus = isMakingChannelRun
-      ? (carrier.attributes.passing / 100) * DECISION_CALIBRATION.throughBallVisionWeight
+    // 1. Anti-ping-pong e exceção para tabela (1-2) real
+    const isRecentPasser =
+      state.lastPasserId === mate.id &&
+      sinceLastPass >= 0 &&
+      sinceLastPass <= OFFENSIVE_AI_CALIBRATION.pingPongCooldownSec;
+    const passerAdvance =
+      isRecentPasser && state.lastPasserPos
+        ? (mate.pos.x - state.lastPasserPos.x) * attackDir
+        : 0;
+    const isRealOneTwo =
+      isRecentPasser &&
+      passerAdvance >= OFFENSIVE_AI_CALIBRATION.pingPongOneTwoAdvanceM &&
+      progress > 3.5;
+    const pingPongAdjust = isRecentPasser
+      ? isRealOneTwo
+        ? OFFENSIVE_AI_CALIBRATION.oneTwoBonus
+        : -(nearestOppDist < 3.2
+            ? OFFENSIVE_AI_CALIBRATION.pingPongUnderPressurePenalty
+            : OFFENSIVE_AI_CALIBRATION.pingPongPenalty)
       : 0;
+
+    // 1b. Impaciência após 3+ passes sem ganhar terreno
+    let impatienceAdjust = 0;
+    if (impatient) {
+      if (progress >= 8) {
+        impatienceAdjust += OFFENSIVE_AI_CALIBRATION.impatienceVerticalBonus * impatienceScale;
+      }
+      if (isSwitch && minMateOppDist > 5) {
+        impatienceAdjust += OFFENSIVE_AI_CALIBRATION.impatienceSwitchBonus * impatienceScale;
+      }
+      if (progress < 3.5 && !isSwitch && !isRealOneTwo) {
+        impatienceAdjust -= OFFENSIVE_AI_CALIBRATION.impatienceSidewaysPenalty * impatienceScale;
+      }
+    }
+
+    // 2. Valor de zona (xT), quebra de linha, entrada na área e virada de lado
+    const openness = clamp(minMateOppDist, 0, 14) * OFFENSIVE_AI_CALIBRATION.opennessWeight;
+    const targetXT = computeZoneThreat(leadTarget, carrier.side);
+    const xtGain = targetXT - carrierXT;
+    const xtBonus = xtGain * OFFENSIVE_AI_CALIBRATION.xtGainWeight;
+
+    let lineBreakBonus = 0;
+    if (progress >= 5.0 && (laneRisk < 30 || d >= 20)) {
+      const passLenX = (leadTarget.x - carrier.pos.x) * attackDir;
+      let brokenDefenders = 0;
+      for (const opp of opponents) {
+        if (opp.role === 'GK') continue;
+        const oppAlong = (opp.pos.x - carrier.pos.x) * attackDir;
+        if (
+          oppAlong > 1.5 &&
+          oppAlong < passLenX - 1.5 &&
+          pointToSegmentDist(opp.pos, carrier.pos, leadTarget) <=
+            OFFENSIVE_AI_CALIBRATION.lineBreakLateralBandM
+        ) {
+          brokenDefenders += 1;
+        }
+      }
+      lineBreakBonus = Math.min(
+        OFFENSIVE_AI_CALIBRATION.lineBreakMaxBonus,
+        brokenDefenders * OFFENSIVE_AI_CALIBRATION.lineBreakPerDefenderBonus
+      );
+    }
+
+    const targetInOppBox = isInsidePenaltyBox(leadTarget, oppSide);
+    const boxBonus =
+      targetInOppBox && !carrierInOppBox && laneRisk < 32
+        ? OFFENSIVE_AI_CALIBRATION.boxEntryBonus
+        : targetInOppBox &&
+            carrierInOppBox &&
+            Math.abs(oppGoalX - leadTarget.x) < distToGoal - 1.5 &&
+            minMateOppDist > 3.5
+          ? OFFENSIVE_AI_CALIBRATION.boxCutbackBonus
+          : 0;
+
+    const congestedSwitchBonus =
+      isSwitch && minMateOppDist > 6.5
+        ? carrierLaneCongestion >= 2
+          ? OFFENSIVE_AI_CALIBRATION.congestedSwitchBonus
+          : carrierLaneCongestion >= 1 && progress > -4
+            ? 8
+            : 0
+        : 0;
+
+    const channelBonus = isMakingChannelRun ? 40 : 0;
+    const dynamicRunBonus = isDynamicDepthRun ? 16 : 0;
+    const visionBonus =
+      isMakingChannelRun || isDynamicDepthRun
+        ? (carrier.attributes.passing / 100) * DECISION_CALIBRATION.throughBallVisionWeight
+        : 0;
     const firstTimeBonus =
       firstTimeRule && (!firstTimeRule.targetPlayerNumber || firstTimeRule.targetPlayerNumber === mate.number)
         ? firstTimeRule.status === 'LEARNED'
@@ -615,16 +790,30 @@ function chooseCarrierAction(
       widthBonus += DECISION_CALIBRATION.centralCongestionWideBonus;
     }
 
-    const forwardBonus = progress * (teamFastCounter ? 1.45 : 1.18);
+    const forwardBonus =
+      progress >= 0
+        ? progress * (teamFastCounter ? 1.65 : 1.35)
+        : progress * (nearestOppDist < 4.8 ? 0.45 : 1.25);
+    const sidewaysPenalty =
+      !firstTimeRule && nearestOppDist >= 5.5 && progress < 2.0 && !isSwitch && !isRealOneTwo
+        ? -6.5
+        : 0;
     const safetyBonus =
       nearestOppDist < 4.8 && progress > -10
         ? DECISION_CALIBRATION.underPressureSafetyBonus
         : 0;
-    const randomJitter = (rng() - 0.5) * 6;
+    const randomJitter = (rng() - 0.5) * 5;
 
     const score =
       openness +
+      xtBonus +
+      lineBreakBonus +
+      boxBonus +
+      congestedSwitchBonus +
+      pingPongAdjust +
+      impatienceAdjust +
       channelBonus +
+      dynamicRunBonus +
       visionBonus +
       firstTimeBonus +
       shortBonus +
@@ -632,6 +821,7 @@ function chooseCarrierAction(
       overlapBonus +
       widthBonus +
       forwardBonus +
+      sidewaysPenalty +
       safetyBonus -
       laneRisk -
       offsidePenalty -
@@ -644,12 +834,32 @@ function chooseCarrierAction(
       bestPassTarget = leadTarget;
       bestLaneRisk = laneRisk;
       bestIsSwitch = isSwitch;
+      bestPassProgress = progress;
+      bestLineBreakBonus = lineBreakBonus;
+      bestXtGain = xtGain;
+      bestTargetInOppBox = targetInOppBox;
+      bestMateWide = mateWide;
+      bestIsRealOneTwo = isRealOneTwo;
+      bestIsDepthThreat = isMakingChannelRun || isDynamicDepthRun;
     }
   }
 
   const wantsThroughBall =
-    bestTeammate?.activeOrder?.intent === 'RUN_CHANNEL' && bestScore > 12;
-  const passThreshold =
+    (bestTeammate?.activeOrder?.intent === 'RUN_CHANNEL' && bestScore > 12) ||
+    (bestIsDepthThreat && bestScore > 26);
+  const isClearlyAdvantageousPass =
+    wantsThroughBall ||
+    Boolean(firstTimeRule) ||
+    bestIsRealOneTwo ||
+    (bestPassProgress >= 6.0 &&
+      (bestLineBreakBonus >= 9 ||
+        bestTargetInOppBox ||
+        bestXtGain >= 0.14 ||
+        (teamWidePlay && bestMateWide) ||
+        bestIsSwitch)) ||
+    (bestIsSwitch && carrierLaneCongestion >= 2 && bestScore > 30);
+
+  const basePassThreshold =
     dribbleRule && nearestOppDist > 3.6
       ? 38
       : firstTimeRule
@@ -657,6 +867,18 @@ function chooseCarrierAction(
         : teamPossessionShort
           ? DECISION_CALIBRATION.possessionShortThreshold
           : DECISION_CALIBRATION.passBaseThreshold;
+
+  let passThreshold = basePassThreshold;
+  if (frontSpaceClear && !wantsThroughBall && !firstTimeRule) {
+    passThreshold = Math.max(
+      basePassThreshold,
+      isClearlyAdvantageousPass
+        ? OFFENSIVE_AI_CALIBRATION.openSpaceAdvantageousPassThreshold
+        : OFFENSIVE_AI_CALIBRATION.openSpacePassThreshold
+    );
+  } else if (impatient && bestPassProgress < 4 && !bestIsSwitch && !bestIsRealOneTwo) {
+    passThreshold = basePassThreshold + 10;
+  }
 
   if (
     bestTeammate &&
@@ -702,26 +924,28 @@ function chooseCarrierAction(
       ruleHint:
         firstTimeRule && firstTimeRule.targetPlayerNumber === bestTeammate.number
           ? `1ª p/ #${bestTeammate.number}`
-          : bestIsSwitch
-            ? 'Virada'
-            : isWidePass
-              ? 'Por fora'
-              : null,
+          : bestIsRealOneTwo
+            ? 'Tabela 1-2'
+            : bestIsSwitch
+              ? 'Virada'
+              : isWidePass
+                ? 'Por fora'
+                : null,
     };
   }
 
-  // 3. Condução (em WIDE_PLAY ou OVERLAP_AS_WINGER, avança pela lateral; em INVERT_INSIDE, fecha ao meio-espaço)
-  let steerY = (PITCH_MID_Y - carrier.pos.y) * 0.16;
-  let steerX = attackDir * 12;
+  // 3. Condução (em espaço livre, avança para atrair marcação antes de tocar)
+  let steerY = (PITCH_MID_Y - carrier.pos.y) * (frontSpaceClear ? 0.2 : 0.16);
+  let steerX = attackDir * (frontSpaceClear ? (impatient ? 16 : 14) : 12);
   if ((teamWidePlay || carrierOverlap) && carrierOnWing && distToGoal > 14) {
     const flankY = carrier.pos.y < PITCH_MID_Y ? 8 : PITCH_HEIGHT - 8;
     steerY = (flankY - carrier.pos.y) * 0.55;
-    steerX = attackDir * 14;
+    steerX = attackDir * (frontSpaceClear ? 16 : 14);
   } else if (carrierInverted) {
     const halfSpaceY =
       carrier.tacticalHomePos.y < PITCH_MID_Y ? PITCH_MID_Y - 9.5 : PITCH_MID_Y + 9.5;
     steerY = (halfSpaceY - carrier.pos.y) * 0.55;
-    steerX = attackDir * 11;
+    steerX = attackDir * (frontSpaceClear ? 14 : 11);
   } else if (centralCongestion >= 2 && !carrierOnWing) {
     steerY = carrier.pos.y < PITCH_MID_Y ? -8 : 8;
   }
@@ -744,7 +968,9 @@ function chooseCarrierAction(
           ? 'Por dentro'
           : teamWidePlay && carrierOnWing
             ? 'Linha de fundo'
-            : null,
+            : frontSpaceClear
+              ? 'Avançando'
+              : null,
     target: {
       x: clamp(carrier.pos.x + steerX, 6, PITCH_WIDTH - 6),
       y: clamp(carrier.pos.y + steerY, 6, PITCH_HEIGHT - 6),
@@ -1043,6 +1269,7 @@ function resolvePendingRestart(
         offsideLineX: null,
         offsideSpot: null,
       },
+      ...RESET_PASS_RHYTHM,
       pendingRestart: null,
       restartTimer: 0,
       wallSpots: [],
@@ -1083,6 +1310,7 @@ function resolvePendingRestart(
         offsideLineX: null,
         offsideSpot: null,
       },
+      ...RESET_PASS_RHYTHM,
       pendingRestart: null,
       restartTimer: 0,
       wallSpots: [],
@@ -1130,6 +1358,7 @@ function resolvePendingRestart(
         homeShots: state.stats.homeShots + (pending.side === 'HOME' ? 1 : 0),
         awayShots: state.stats.awayShots + (pending.side === 'AWAY' ? 1 : 0),
       },
+      ...RESET_PASS_RHYTHM,
       pendingRestart: null,
       restartTimer: 0,
       wallSpots: [],
@@ -1193,6 +1422,7 @@ function resolvePendingRestart(
           offsideLineX: null,
           offsideSpot: null,
         },
+        ...RESET_PASS_RHYTHM,
         pendingRestart: null,
         restartTimer: 0,
         wallSpots: [],
@@ -1245,6 +1475,7 @@ function resolvePendingRestart(
           offsideLineX: null,
           offsideSpot: null,
         },
+        ...RESET_PASS_RHYTHM,
         pendingRestart: null,
         restartTimer: 0,
         wallSpots: [],
@@ -1302,6 +1533,7 @@ function resolvePendingRestart(
         homeShots: state.stats.homeShots + (pending.side === 'HOME' ? 1 : 0),
         awayShots: state.stats.awayShots + (pending.side === 'AWAY' ? 1 : 0),
       },
+      ...RESET_PASS_RHYTHM,
       pendingRestart: null,
       restartTimer: 0,
       wallSpots: [],
@@ -1356,6 +1588,7 @@ function resolvePendingRestart(
           offsideLineX: null,
           offsideSpot: null,
         },
+        ...RESET_PASS_RHYTHM,
         pendingRestart: null,
         restartTimer: 0,
         wallSpots: [],
@@ -1393,6 +1626,7 @@ function resolvePendingRestart(
         offsideLineX: null,
         offsideSpot: null,
       },
+      ...RESET_PASS_RHYTHM,
       pendingRestart: null,
       restartTimer: 0,
       wallSpots: [],
@@ -1422,6 +1656,7 @@ function resolvePendingRestart(
       offsideLineX: null,
       offsideSpot: null,
     },
+    ...RESET_PASS_RHYTHM,
     pendingRestart: null,
     restartTimer: 0,
     wallSpots: [],
@@ -1448,6 +1683,18 @@ export function stepSandboxMatch(
   let possession = prev.possession;
   let decisionTimer = prev.decisionTimer - dt;
   let tackleCooldown = Math.max(0, prev.tackleCooldown - dt);
+  let lastPasserId: string | null = prev.lastPasserId ?? null;
+  let lastPasserPos: Vec2 | null = prev.lastPasserPos ? { ...prev.lastPasserPos } : null;
+  let lastPassTimeSec: number = prev.lastPassTimeSec ?? -10;
+  let stagnantPassCount: number = prev.stagnantPassCount ?? 0;
+  let lastPassBallX: number | null = prev.lastPassBallX ?? null;
+  const resetPassRhythm = () => {
+    lastPasserId = null;
+    lastPasserPos = null;
+    lastPassTimeSec = -10;
+    stagnantPassCount = 0;
+    lastPassBallX = null;
+  };
   const prevRestartTimer = prev.restartTimer;
   let restartTimer = Math.max(0, prev.restartTimer - dt);
   let pendingRestart = prev.pendingRestart;
@@ -1852,6 +2099,84 @@ export function stepSandboxMatch(
     .filter((p) => p.side === 'AWAY' && !p.sentOff && p.role !== 'GK')
     .sort((a, b) => dist(a.pos, ball.pos) - dist(b.pos, ball.pos))[0];
 
+  // Contexto ofensivo dinâmico coordenado (profundidade, pass-and-move, amplitude e desmarque)
+  let depthRunnerId: string | null = null;
+  let depthRunnerTarget: Vec2 | null = null;
+  if (carrier) {
+    const attSide = carrier.side;
+    const attDir = attSide === 'HOME' ? 1 : -1;
+    const oppGoalX = attSide === 'HOME' ? PITCH_WIDTH : 0;
+    const defLineX = attSide === 'HOME' ? offsideLineHome : offsideLineAway;
+    const attOpps = players.filter((p) => p.side !== attSide && !p.sentOff && p.role !== 'GK');
+    const nearestOppToCarrier = attOpps.reduce(
+      (minD, opp) => Math.min(minD, dist(opp.pos, carrier.pos)),
+      Infinity
+    );
+    const ballAttackX = attSide === 'HOME' ? ball.pos.x : PITCH_WIDTH - ball.pos.x;
+
+    if (
+      nearestOppToCarrier >= OFFENSIVE_AI_CALIBRATION.depthRunnerCarrierSpaceM &&
+      ballAttackX >= 34
+    ) {
+      const candidates = players
+        .filter((p) => {
+          if (
+            p.side !== attSide ||
+            p.sentOff ||
+            p.id === carrier.id ||
+            p.activeOrder ||
+            !['CA', 'SA', 'PE', 'PD'].includes(p.role)
+          ) {
+            return false;
+          }
+          if (hasRoleBehavior(intermediateState, p, 'STAY_BACK', 'ATTACK')) return false;
+          if (p.side === 'HOME' && getActiveSituationalRule(p, 'HOLD_DEFENSIVE_LINE')) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const priA = ['CA', 'SA'].includes(a.role) ? 14 : 6;
+          const priB = ['CA', 'SA'].includes(b.role) ? 14 : 6;
+          const distLineA = Math.abs(defLineX - a.pos.x);
+          const distLineB = Math.abs(defLineX - b.pos.x);
+          return priB - distLineB * 0.25 - (priA - distLineA * 0.25);
+        });
+
+      const runner = candidates[0] ?? null;
+      if (runner) {
+        depthRunnerId = runner.id;
+        const yCandidates = [16, 25, 34, 43, 52].filter(
+          (cy) => Math.abs(cy - runner.tacticalHomePos.y) <= 20
+        );
+        const usableYs = yCandidates.length > 0 ? yCandidates : [clamp(runner.tacticalHomePos.y, 12, PITCH_HEIGHT - 12)];
+        const rawTargetX =
+          attSide === 'HOME'
+            ? clamp(Math.max(ball.pos.x + 8, defLineX - 0.5), 10, oppGoalX - 8)
+            : clamp(Math.min(ball.pos.x - 8, defLineX + 0.5), 8, PITCH_WIDTH - 10);
+
+        let bestY = usableYs[0];
+        let bestGapScore = -Infinity;
+        for (const cy of usableYs) {
+          const minDefDist = attOpps.reduce((minD, opp) => {
+            if (Math.abs(opp.pos.x - defLineX) > 16) return minD;
+            return Math.min(minD, dist({ x: rawTargetX, y: cy }, opp.pos));
+          }, 18);
+          const rolePref = ['CA', 'SA'].includes(runner.role)
+            ? -Math.abs(cy - PITCH_MID_Y) * 0.14
+            : -Math.abs(cy - (runner.tacticalHomePos.y < PITCH_MID_Y ? 22 : 46)) * 0.12;
+          const gapScore = minDefDist + rolePref;
+          if (gapScore > bestGapScore) {
+            bestGapScore = gapScore;
+            bestY = cy;
+          }
+        }
+        depthRunnerTarget = {
+          x: clamp(rawTargetX + attDir * 0.0, 8, PITCH_WIDTH - 8),
+          y: clamp(bestY, 8, PITCH_HEIGHT - 8),
+        };
+      }
+    }
+  }
+
   // Atualizar movimento de cada jogador ativo
   for (const player of players) {
     if (player.sentOff) {
@@ -1884,14 +2209,27 @@ export function stepSandboxMatch(
       speedFactor = 0.96;
     } else if (isCarrier) {
       const dir = isHome ? 1 : -1;
+      const oppGoalX = isHome ? PITCH_WIDTH : 0;
+      const distToOppGoal = Math.abs(oppGoalX - player.pos.x);
       const isHolding = isHome && player.holdForTargetTimer > 0 && player.activeRuleHint?.startsWith('Segurando');
       const teamWide = hasTeamOrder(intermediateState, 'WIDE_PLAY', player.side);
       const carrierOverlap = hasRoleBehavior(intermediateState, player, 'OVERLAP_AS_WINGER', 'ATTACK');
       const carrierInverted = hasRoleBehavior(intermediateState, player, 'INVERT_INSIDE', 'ATTACK');
       const onWing = Math.abs(player.pos.y - PITCH_MID_Y) > 16;
 
-      let dY = (PITCH_MID_Y - player.pos.y) * 0.25;
-      if ((teamWide || carrierOverlap) && onWing && Math.abs((isHome ? PITCH_WIDTH : 0) - player.pos.x) > 14) {
+      const opps = players.filter((p) => p.side !== player.side && !p.sentOff && p.role !== 'GK');
+      const closestOpp = opps.sort((a, b) => dist(a.pos, player.pos) - dist(b.pos, player.pos))[0];
+      const closestOppDist = closestOpp ? dist(closestOpp.pos, player.pos) : Infinity;
+      const carrierFrontSpaceClear = hasOpenFrontSpace(
+        player,
+        opps,
+        dir,
+        distToOppGoal,
+        closestOppDist
+      );
+
+      let dY = (PITCH_MID_Y - player.pos.y) * (carrierFrontSpaceClear ? 0.22 : 0.25);
+      if ((teamWide || carrierOverlap) && onWing && distToOppGoal > 14) {
         const flankY = player.pos.y < PITCH_MID_Y ? 8 : PITCH_HEIGHT - 8;
         dY = (flankY - player.pos.y) * 0.55;
       } else if (carrierInverted) {
@@ -1900,21 +2238,25 @@ export function stepSandboxMatch(
         dY = (halfSpaceY - player.pos.y) * 0.55;
       }
 
+      const forwardPush = isHolding ? 3.0 : carrierFrontSpaceClear ? 14 : 10;
       desired = {
-        x: clamp(player.pos.x + dir * (isHolding ? 3.0 : 10), 6, PITCH_WIDTH - 6),
+        x: clamp(player.pos.x + dir * forwardPush, 6, PITCH_WIDTH - 6),
         y: clamp(player.pos.y + dY, 5, PITCH_HEIGHT - 5),
       };
-      const closestOpp = players
-        .filter((p) => p.side !== player.side && !p.sentOff && p.role !== 'GK')
-        .sort((a, b) => dist(a.pos, player.pos) - dist(b.pos, player.pos))[0];
-      if (closestOpp && dist(closestOpp.pos, player.pos) < 7) {
+      if (closestOpp && closestOppDist < 7) {
         desired.y = clamp(
           desired.y + (player.pos.y >= closestOpp.pos.y ? 5 : -5),
           5,
           PITCH_HEIGHT - 5
         );
       }
-      speedFactor = isHolding ? 0.45 : 0.82;
+      speedFactor = isHolding
+        ? 0.45
+        : carrierFrontSpaceClear
+          ? stagnantPassCount >= OFFENSIVE_AI_CALIBRATION.impatiencePassThreshold
+            ? OFFENSIVE_AI_CALIBRATION.impatientCarrySpeedFactor
+            : OFFENSIVE_AI_CALIBRATION.openSpaceCarrySpeedFactor
+          : 0.82;
     } else if (ball.mode === 'IN_FLIGHT' && ball.passTargetId === player.id) {
       const ballSpd = Math.hypot(ball.vel.x, ball.vel.y);
       const leadSec = clamp(dist(player.pos, ball.pos) / Math.max(12, ballSpd), 0.16, 0.72);
@@ -2027,6 +2369,157 @@ export function stepSandboxMatch(
           y: clamp(desired.y * 0.75 + dangerRunner.pos.y * 0.25, 14, PITCH_HEIGHT - 14),
         };
         speedFactor = 0.84;
+      }
+    } else if (carrier && possession === player.side) {
+      // Movimentação dinâmica sem bola (fim do time estático nas âncoras da formação)
+      const attDir = isHome ? 1 : -1;
+      const hasStayBack =
+        hasRoleBehavior(intermediateState, player, 'STAY_BACK', 'ATTACK') ||
+        (isHome && Boolean(holdLineRule));
+      const hasDropBuild =
+        hasRoleBehavior(intermediateState, player, 'DROP_TO_BUILDUP', 'ATTACK') ||
+        hasRoleBehavior(intermediateState, player, 'DROP_BETWEEN_CBS', 'ATTACK');
+
+      if (!hasStayBack && !hasDropBuild) {
+        const attOpps = players.filter(
+          (p) => p.side !== player.side && !p.sentOff && p.role !== 'GK'
+        );
+
+        // 1) Ataque à profundidade nas costas da última linha
+        if (player.id === depthRunnerId && depthRunnerTarget) {
+          desired = { ...depthRunnerTarget };
+          speedFactor = 1.02;
+        } else {
+          // 2) Pass-and-move após tocar a bola (cria tabela 1-2 real)
+          if (
+            player.id === lastPasserId &&
+            elapsedSec - lastPassTimeSec <= OFFENSIVE_AI_CALIBRATION.postPassMoveWindowSec &&
+            player.role !== 'ZAG'
+          ) {
+            const advancedX = isHome
+              ? Math.max(desired.x, player.pos.x + OFFENSIVE_AI_CALIBRATION.postPassAdvanceX)
+              : Math.min(desired.x, player.pos.x - OFFENSIVE_AI_CALIBRATION.postPassAdvanceX);
+            const awayY = player.pos.y >= carrier.pos.y ? 6 : -6;
+            desired = {
+              x: clamp(advancedX, 10, PITCH_WIDTH - 10),
+              y: clamp(desired.y + awayY, 6, PITCH_HEIGHT - 6),
+            };
+            speedFactor = Math.max(speedFactor, 0.98);
+          }
+
+          // 3) Amplitude e projeção quando a bola está pelo centro
+          if (
+            Math.abs(ball.pos.y - PITCH_MID_Y) < 14 &&
+            ['PE', 'PD', 'ME', 'MD', 'ALD', 'ALE'].includes(player.role) &&
+            !hasRoleBehavior(intermediateState, player, 'INVERT_INSIDE', 'ATTACK') &&
+            !hasTeamOrder(intermediateState, 'COMPACT_CENTER', player.side)
+          ) {
+            const flankSign = player.tacticalHomePos.y < PITCH_MID_Y ? -1 : 1;
+            const targetY =
+              flankSign < 0
+                ? ['PE', 'PD'].includes(player.role)
+                  ? 7.5
+                  : 10.0
+                : ['PE', 'PD'].includes(player.role)
+                  ? PITCH_HEIGHT - 7.5
+                  : PITCH_HEIGHT - 10.0;
+            const projectedX = clamp(
+              ball.pos.x + attDir * OFFENSIVE_AI_CALIBRATION.widthStretchPushX,
+              12,
+              PITCH_WIDTH - 12
+            );
+            const advancedX = isHome
+              ? Math.max(desired.x, projectedX)
+              : Math.min(desired.x, projectedX);
+            desired = {
+              x: clamp(advancedX, 10, PITCH_WIDTH - 10),
+              y: clamp(desired.y * 0.25 + targetY * 0.75, 5.5, PITCH_HEIGHT - 5.5),
+            };
+            speedFactor = Math.max(speedFactor, 0.95);
+          }
+
+          // 4) Apoio e desmarque saindo da sombra de marcação
+          if (['VOL', 'MC', 'MEI', 'ME', 'MD', 'PE', 'PD', 'SA', 'CA'].includes(player.role)) {
+            const dCarrier = dist(player.pos, carrier.pos);
+            if (dCarrier >= 7 && dCarrier <= 28) {
+              if (
+                ['MC', 'MEI', 'ME', 'MD'].includes(player.role) &&
+                (carrier.pos.x - desired.x) * attDir > 16
+              ) {
+                desired.x = clamp(desired.x + attDir * 7, 10, PITCH_WIDTH - 10);
+              }
+
+              const toDesiredX = desired.x - carrier.pos.x;
+              const toDesiredY = desired.y - carrier.pos.y;
+              const laneLen = Math.hypot(toDesiredX, toDesiredY);
+              const inCoverShadow =
+                laneLen > 4 &&
+                attOpps.some((opp) => {
+                  const ox = opp.pos.x - carrier.pos.x;
+                  const oy = opp.pos.y - carrier.pos.y;
+                  const dot = ox * toDesiredX + oy * toDesiredY;
+                  return (
+                    dot > 0 &&
+                    dist(carrier.pos, opp.pos) < laneLen + 1.8 &&
+                    pointToSegmentDist(opp.pos, carrier.pos, desired) <
+                      OFFENSIVE_AI_CALIBRATION.shadowBlockDistM
+                  );
+                });
+
+              if (inCoverShadow) {
+                const laneDir = normalize({ x: toDesiredX, y: toDesiredY });
+                const perp = { x: -laneDir.y, y: laneDir.x };
+                const candA: Vec2 = {
+                  x: desired.x + perp.x * OFFENSIVE_AI_CALIBRATION.unmarkShiftM + attDir * 2.5,
+                  y: desired.y + perp.y * OFFENSIVE_AI_CALIBRATION.unmarkShiftM,
+                };
+                const candB: Vec2 = {
+                  x: desired.x - perp.x * OFFENSIVE_AI_CALIBRATION.unmarkShiftM + attDir * 2.5,
+                  y: desired.y - perp.y * OFFENSIVE_AI_CALIBRATION.unmarkShiftM,
+                };
+                const scoreCandidate = (cand: Vec2): number => {
+                  if (cand.x < 6 || cand.x > PITCH_WIDTH - 6 || cand.y < 5 || cand.y > PITCH_HEIGHT - 5) {
+                    return -Infinity;
+                  }
+                  let minLaneClear = 15;
+                  let minOppDist = 15;
+                  for (const opp of attOpps) {
+                    const seg = pointToSegmentDist(opp.pos, carrier.pos, cand);
+                    const od = dist(opp.pos, cand);
+                    if (seg < minLaneClear) minLaneClear = seg;
+                    if (od < minOppDist) minOppDist = od;
+                  }
+                  return minLaneClear * 2.2 + minOppDist;
+                };
+                const scoreA = scoreCandidate(candA);
+                const scoreB = scoreCandidate(candB);
+                const bestCand = scoreA >= scoreB ? candA : candB;
+                if (Math.max(scoreA, scoreB) > -Infinity) {
+                  desired = {
+                    x: clamp(bestCand.x, 6, PITCH_WIDTH - 6),
+                    y: clamp(bestCand.y, 5, PITCH_HEIGHT - 5),
+                  };
+                  speedFactor = Math.max(speedFactor, 0.96);
+                }
+              } else {
+                const tightMarker = attOpps
+                  .filter((opp) => dist(opp.pos, player.pos) < OFFENSIVE_AI_CALIBRATION.tightMarkerDistM)
+                  .sort((a, b) => dist(a.pos, player.pos) - dist(b.pos, player.pos))[0];
+                if (tightMarker) {
+                  const away = normalize({
+                    x: player.pos.x - tightMarker.pos.x + attDir * 0.8,
+                    y: player.pos.y - tightMarker.pos.y,
+                  });
+                  desired = {
+                    x: clamp(player.pos.x + away.x * 5.5, 8, PITCH_WIDTH - 8),
+                    y: clamp(player.pos.y + away.y * 5.5, 5.5, PITCH_HEIGHT - 5.5),
+                  };
+                  speedFactor = Math.max(speedFactor, 0.94);
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -2249,6 +2742,7 @@ export function stepSandboxMatch(
             ball,
             decisionTimer: 0.2,
             tackleCooldown: 0.6,
+            ...RESET_PASS_RHYTHM,
             restartTimer,
             pendingRestart,
             wallSpots,
@@ -2298,6 +2792,7 @@ export function stepSandboxMatch(
           carrier.activeRuleHint = null;
           tackleCooldown = 0.6;
           lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.55 };
+          resetPassRhythm();
         } else if (nearSideline && rng() < SET_PIECE_CALIBRATION.touchlineDuelOutChance) {
           const outDirY = carrier.pos.y < PITCH_MID_Y ? -1 : 1;
           ball.mode = 'LOOSE';
@@ -2316,6 +2811,7 @@ export function stepSandboxMatch(
           carrier.activeRuleHint = null;
           tackleCooldown = 0.55;
           lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.55 };
+          resetPassRhythm();
         } else if (nearDefEndline && rng() < SET_PIECE_CALIBRATION.forcedClearanceOutChance) {
           const outDirX = carrier.side === 'HOME' ? -1 : 1;
           const outDirY = carrier.pos.y < PITCH_MID_Y ? -1 : 1;
@@ -2341,6 +2837,7 @@ export function stepSandboxMatch(
           carrier.activeRuleHint = null;
           tackleCooldown = 0.55;
           lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.55 };
+          resetPassRhythm();
         } else {
           const tacklePower = tackler.attributes.defending * 0.72 + rng() * 35;
           const holdPower = carrier.attributes.passing * 0.5 + carrier.attributes.speed * 0.35 + rng() * 32;
@@ -2353,6 +2850,7 @@ export function stepSandboxMatch(
             tackleCooldown = 0.65;
             decisionTimer = 0.2;
             lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.7 };
+            resetPassRhythm();
           } else {
             tackleCooldown = 0.45;
           }
@@ -2360,9 +2858,32 @@ export function stepSandboxMatch(
       }
     }
 
+    // Condução progressiva alivia a impaciência de passes estagnados
+    if (ball.mode === 'CARRIED' && ball.carrierId === carrier.id && lastPassBallX !== null) {
+      const carryDir = carrier.side === 'HOME' ? 1 : -1;
+      if ((carrier.pos.x - lastPassBallX) * carryDir >= 7.0) {
+        lastPassBallX = carrier.pos.x;
+        stagnantPassCount = 0;
+      }
+    }
+
     if (ball.mode === 'CARRIED' && ball.carrierId === carrier.id && decisionTimer <= 0) {
       decisionTimer = carrier.side === 'HOME' && fastCounterActive ? 0.16 : 0.24;
-      const action = chooseCarrierAction(carrier, { ...intermediateState, players, ball, possession }, rng);
+      const action = chooseCarrierAction(
+        carrier,
+        {
+          ...intermediateState,
+          players,
+          ball,
+          possession,
+          lastPasserId,
+          lastPasserPos,
+          lastPassTimeSec,
+          stagnantPassCount,
+          lastPassBallX,
+        },
+        rng
+      );
       carrier.activeRuleHint = action.ruleHint ?? null;
 
       if (action.type === 'CARRY' && action.holdForTarget) {
@@ -2391,11 +2912,27 @@ export function stepSandboxMatch(
         if (carrier.side === 'HOME') stats.homeShots += 1;
         else stats.awayShots += 1;
         lastEvent = { type: 'SHOT', side: carrier.side, timer: 0.7 };
+        resetPassRhythm();
       } else if (action.type === 'PASS' && action.target && action.speed) {
         const offLine = carrier.side === 'HOME' ? offsideLineHome : offsideLineAway;
         const flagged = action.targetPlayer
           ? isPlayerOffsideAtPass(action.targetPlayer, ball.pos, carrier.side, offLine)
           : false;
+
+        const attackDirPass = carrier.side === 'HOME' ? 1 : -1;
+        const refX = lastPassBallX ?? carrier.pos.x;
+        const targetEndX = action.targetPlayer ? action.targetPlayer.pos.x : action.target.x;
+        const netGainM = (targetEndX - refX) * attackDirPass;
+        if (netGainM >= OFFENSIVE_AI_CALIBRATION.stagnantTerritoryGainM) {
+          stagnantPassCount = 0;
+          lastPassBallX = targetEndX;
+        } else {
+          stagnantPassCount += 1;
+          if (lastPassBallX === null) lastPassBallX = carrier.pos.x;
+        }
+        lastPasserId = carrier.id;
+        lastPasserPos = { ...carrier.pos };
+        lastPassTimeSec = elapsedSec;
 
         const dir = normalize({
           x: action.target.x - ball.pos.x,
@@ -2480,6 +3017,7 @@ export function stepSandboxMatch(
       ball.mode = 'LOOSE';
       ball.offsideFlagged = false;
       lastEvent = { type: 'GOAL', side: 'HOME', timer: 1.5 };
+      resetPassRhythm();
     } else if (ball.pos.x <= 0 && inGoalMouth && underCrossbar) {
       awayScore += 1;
       goalBanner = { side: 'AWAY', timer: 1.5 };
@@ -2500,6 +3038,7 @@ export function stepSandboxMatch(
       ball.mode = 'LOOSE';
       ball.offsideFlagged = false;
       lastEvent = { type: 'GOAL', side: 'AWAY', timer: 1.5 };
+      resetPassRhythm();
     } else if (
       ball.pos.y < 0.45 ||
       ball.pos.y > PITCH_HEIGHT - 0.45 ||
@@ -2511,6 +3050,7 @@ export function stepSandboxMatch(
       ball.z = 0;
       ball.vz = 0;
       ball.trajectoryKind = 'GROUND';
+      resetPassRhythm();
 
       if (crossedEndline) {
         const defendingEndSide: TeamSide = ball.pos.x < 0.45 ? 'HOME' : 'AWAY';
@@ -2651,6 +3191,7 @@ export function stepSandboxMatch(
           ball.offsideFlagged = false;
           ball.offsideTargetId = null;
           lastEvent = { type: 'WHISTLE', side: oppSide, timer: 0.9 };
+          resetPassRhythm();
           break;
         }
 
@@ -2710,6 +3251,7 @@ export function stepSandboxMatch(
               ball.lastTouchSide = p.side;
               tackleCooldown = 0.35;
               lastEvent = { type: 'SAVE', side: p.side, timer: 0.55 };
+              resetPassRhythm();
               break;
             }
             if (roll < interceptChance * 0.66) {
@@ -2728,6 +3270,7 @@ export function stepSandboxMatch(
               tackleCooldown = 0.42;
               decisionTimer = 0.2;
               lastEvent = { type: 'STEAL', side: p.side, timer: 0.65 };
+              resetPassRhythm();
               break;
             }
             if (roll < interceptChance) {
@@ -2745,6 +3288,7 @@ export function stepSandboxMatch(
               ball.lastTouchSide = p.side;
               tackleCooldown = 0.3;
               lastEvent = { type: 'STEAL', side: p.side, timer: 0.5 };
+              resetPassRhythm();
               break;
             }
           }
@@ -2787,6 +3331,7 @@ export function stepSandboxMatch(
                 ball.offsideFlagged = false;
                 ball.lastTouchSide = p.side;
                 lastEvent = { type: 'SAVE', side: p.side, timer: 0.95 };
+                resetPassRhythm();
                 break;
               }
               possession = p.side;
@@ -2802,6 +3347,7 @@ export function stepSandboxMatch(
               ball.trajectoryKind = 'GROUND';
               decisionTimer = 0.45;
               lastEvent = { type: 'SAVE', side: p.side, timer: 1.0 };
+              resetPassRhythm();
               break;
             }
           } else if (rng() < SET_PIECE_CALIBRATION.defenderShotBlockChance) {
@@ -2820,6 +3366,7 @@ export function stepSandboxMatch(
             ball.passTargetId = null;
             ball.lastTouchSide = p.side;
             lastEvent = { type: 'SAVE', side: p.side, timer: 0.6 };
+            resetPassRhythm();
             break;
           }
           continue;
@@ -2841,6 +3388,7 @@ export function stepSandboxMatch(
         decisionTimer = 0.2;
         if (p.side !== prev.possession) {
           lastEvent = { type: 'STEAL', side: p.side, timer: 0.65 };
+          resetPassRhythm();
         }
         break;
       }
@@ -2859,6 +3407,11 @@ export function stepSandboxMatch(
     ball,
     decisionTimer,
     tackleCooldown,
+    lastPasserId,
+    lastPasserPos,
+    lastPassTimeSec,
+    stagnantPassCount,
+    lastPassBallX,
     restartTimer,
     pendingRestart,
     wallSpots,
