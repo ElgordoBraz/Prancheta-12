@@ -14,9 +14,28 @@ import {
 } from './engine/cupEngine';
 import { createMatchState } from './engine/matchEngine';
 import { soundFx } from './engine/soundFx';
+import { SandboxArena } from './sandbox/SandboxArena';
 import { AuctionState, Club, CupCampaign, MatchState } from './types/game';
 
+function shouldUseLegacyMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.get('mode') === 'legacy' ||
+    params.get('autostart') === '1' ||
+    params.get('autostart') === 'match'
+  );
+}
+
 export default function App() {
+  const isLegacy = shouldUseLegacyMode();
+  if (!isLegacy) {
+    return <SandboxArena />;
+  }
+  return <LegacyApp />;
+}
+
+function LegacyApp() {
   const [savedCampaign, setSavedCampaign] = useState<CupCampaign | null>(() => loadCampaignFromStorage());
   const [campaign, setCampaign] = useState<CupCampaign | null>(() => {
     if (typeof window !== 'undefined') {

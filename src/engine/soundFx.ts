@@ -83,6 +83,10 @@ class SoundFxManager {
   playSave() {
     this.tone(260, 0.16, 'triangle', 0.06, 180);
   }
+
+  playKick() {
+    this.tone(165, 0.065, 'triangle', 0.045, 72);
+  }
 }
 
 export const soundFx = new SoundFxManager();
