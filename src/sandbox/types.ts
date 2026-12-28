@@ -9,6 +9,16 @@ export const BALL_RADIUS = 0.85;
 export type TeamSide = 'HOME' | 'AWAY';
 export type TacticalPhase = 'ATTACK' | 'DEFENSE';
 
+export type FormationId =
+  | '4-2-3-1'
+  | '4-4-2'
+  | '4-3-3'
+  | '3-5-2'
+  | '5-3-2'
+  | '4-1-4-1';
+
+export type InteractionMode = 'FORMATION' | 'TACTICS';
+
 export type BallZoneBucket =
   | 'OWN_THIRD'
   | 'MID_LEFT'
@@ -22,11 +32,37 @@ export type TacticalIntentKind =
   | 'RUN_CHANNEL'    // Facão / infiltração diagonal nas costas da zaga
   | 'HOLD_POSITION'  // Ocupar / sustentar região
   | 'DROP_SHORT'     // Aproximar para receber no pé
-  | 'PRESS_TARGET';  // Pressionar / fechar espaço sem a bola
+  | 'PRESS_TARGET'   // Pressionar / fechar espaço sem a bola
+  | 'COVER_GK';      // Cobrir o goleiro exposto no 1x1
+
+export type TacticalSituationTag =
+  | 'GK_EXPOSED_1V1'
+  | 'BOX_EMERGENCY_DEFENSE'
+  | 'HIGH_PRESS_BUILDUP'
+  | 'TRANSITION_COUNTER_RUN'
+  | 'ATTACK_CHANNEL_BEHIND_LINE'
+  | 'SUPPORT_CARRIER_SHORT'
+  | 'STRUCTURAL_POSITION_SHIFT';
+
+export type OrderTargetMode =
+  | 'BLENDED_TARGET'
+  | 'DYNAMIC_COVER_CARRIER'
+  | 'RELATIVE_TO_BALL';
 
 export interface Vec2 {
   x: number;
   y: number;
+}
+
+export interface TacticalSituationSnapshot {
+  tag: TacticalSituationTag;
+  phase: TacticalPhase;
+  ballPos: Vec2;
+  ballBucket: BallZoneBucket;
+  defendersBehindBall: number;
+  carrierNumber: number | null;
+  targetMode: OrderTargetMode;
+  summaryLabel: string;
 }
 
 export interface TacticalCommand {
@@ -38,6 +74,7 @@ export interface TacticalCommand {
   originSnapshot: Vec2;
   targetPoint: Vec2;
   relativeOffset: Vec2;
+  situation: TacticalSituationSnapshot;
   source: 'DRAG' | 'VOICE';
   createdAtSec: number;
 }
@@ -51,17 +88,64 @@ export interface LearnedInstruction {
   intent: TacticalIntentKind;
   targetPoint: Vec2;
   relativeOffset: Vec2;
+  situation: TacticalSituationSnapshot;
   comprehension: number; // 0..100
   repetitions: number;
   status: ComprehensionStatus;
   lastReinforcedSec: number;
 }
 
+export type SituationalTrigger =
+  | 'TEAMMATE_MAKING_RUN'
+  | 'TEAMMATE_HAS_BALL'
+  | 'SELF_HAS_BALL'
+  | 'SELF_UNDER_PRESSURE'
+  | 'GK_EXPOSED_1V1'
+  | 'SPACE_NEAR_BOX'
+  | 'DEFENDING';
+
+export type SituationalAction =
+  | 'HOLD_AND_PASS_ON_OPENING'
+  | 'PASS_FIRST_TIME'
+  | 'SHOOT_AGGRESSIVE'
+  | 'DRIBBLE_TAKE_ON'
+  | 'RUN_IN_BEHIND'
+  | 'DROP_TO_RECEIVE'
+  | 'COVER_GK'
+  | 'HOLD_DEFENSIVE_LINE'
+  | 'PRESS_BALL_CARRIER';
+
+export interface SituationalRule {
+  id: string;
+  playerNumber: number;
+  trigger: SituationalTrigger;
+  action: SituationalAction;
+  targetPlayerNumber: number | null;
+  rawText: string;
+  summaryLabel: string;
+  comprehension: number; // 0..100
+  repetitions: number;
+  status: ComprehensionStatus;
+  lastReinforcedSec: number;
+}
+
+export interface ParsedRulePreview {
+  trigger: SituationalTrigger;
+  action: SituationalAction;
+  targetPlayerNumber: number | null;
+  rawText: string;
+  summaryLabel: string;
+}
+
 export interface ActiveOrder {
   instructionId: string;
   intent: TacticalIntentKind;
+  phase: TacticalPhase;
+  targetMode: OrderTargetMode;
+  situationTag?: TacticalSituationTag;
   origin: Vec2;
   target: Vec2;
+  relativeOffset?: Vec2;
   delayRemaining: number;
   durationRemaining: number;
   fromMemory: boolean;
@@ -89,15 +173,20 @@ export interface SandboxPlayer {
   number: number; // 1..11
   role: string;
   pos: Vec2;
+  tacticalHomePos: Vec2; // Posição-base editável estilo PES
+  customPositioned: boolean;
   vel: Vec2;
   facing: number; // radianos
   attributes: SandboxPlayerAttributes;
   learnedInstructions: LearnedInstruction[];
+  situationalRules: SituationalRule[];
   activeOrder: ActiveOrder | null;
   queuedCommand: TacticalCommand | null;
   feedbackBadge: PlayerFeedbackBadge | null;
   lastCommandDeliveredSec: number;
   memoryCooldown: number;
+  holdForTargetTimer: number;
+  activeRuleHint: string | null;
 }
 
 export interface BallState {
@@ -134,6 +223,7 @@ export interface SandboxMatchState {
   hasStarted: boolean;
   finished: boolean;
   speedMultiplier: 0.5 | 1 | 2;
+  homeFormation: FormationId;
   possession: TeamSide;
   homeScore: number;
   awayScore: number;

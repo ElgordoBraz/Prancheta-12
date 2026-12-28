@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brain,
   Eraser,
+  LayoutGrid,
   Pause,
   Play,
   RotateCcw,
@@ -9,6 +10,11 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { soundFx } from '../engine/soundFx';
+import {
+  applyFormationPreset,
+  FORMATION_LIST,
+  movePlayerFormationPos,
+} from './formations';
 import { createSandboxMatch, stepSandboxMatch } from './matchSimulation';
 import {
   canvasToPitch,
@@ -18,15 +24,24 @@ import {
   PitchTransform,
   renderPitch,
 } from './pitchRenderer';
+import { PlayerInstructionModal } from './PlayerInstructionModal';
 import {
+  applySituationalRule,
   applyTacticalCommand,
   clearPlayerInstructions,
   flushQueuedCommands,
+  forgetInstructionOrRule,
   inferCommandFromDrag,
   INTENT_LABELS,
   STATUS_LABELS,
 } from './tacticalCommands';
-import { SandboxMatchState, Vec2 } from './types';
+import {
+  FormationId,
+  InteractionMode,
+  ParsedRulePreview,
+  SandboxMatchState,
+  Vec2,
+} from './types';
 
 function formatClock(remainingSec: number): string {
   const clamped = Math.max(0, Math.ceil(remainingSec));
@@ -37,11 +52,19 @@ function formatClock(remainingSec: number): string {
 
 export const SandboxArena: React.FC = () => {
   const [match, setMatch] = useState<SandboxMatchState>(() => createSandboxMatch());
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('FORMATION');
   const [showTacticalIQ, setShowTacticalIQ] = useState(true);
   const [muted, setMuted] = useState(false);
   const [hoveredNum, setHoveredNum] = useState<number | null>(null);
   const [selectedNum, setSelectedNum] = useState<number | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const [formationDragNum, setFormationDragNum] = useState<number | null>(null);
+  const [modalPlayerNum, setModalPlayerNum] = useState<number | null>(null);
+  const [modalFeedback, setModalFeedback] = useState<{
+    outcome: 'CONFUSED' | 'PARTIAL' | 'LEARNED' | 'COOLDOWN' | 'IGNORED' | 'QUEUED';
+    comprehension: number;
+    text: string;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -51,6 +74,15 @@ export const SandboxArena: React.FC = () => {
   const hoveredRef = useRef<number | null>(null);
   const selectedRef = useRef<number | null>(null);
   const showIQRef = useRef<boolean>(showTacticalIQ);
+  const modeRef = useRef<InteractionMode>(interactionMode);
+  const formDragRef = useRef<number | null>(formationDragNum);
+  const pointerDownRef = useRef<{
+    playerNumber: number;
+    originCanvas: Vec2;
+    originPitch: Vec2;
+    moved: boolean;
+  } | null>(null);
+  const wasPlayingBeforeModalRef = useRef(false);
   const prevScoreRef = useRef({ home: 0, away: 0 });
   const lastEventSoundRef = useRef<string>('');
 
@@ -59,8 +91,9 @@ export const SandboxArena: React.FC = () => {
   hoveredRef.current = hoveredNum;
   selectedRef.current = selectedNum;
   showIQRef.current = showTacticalIQ;
+  modeRef.current = interactionMode;
+  formDragRef.current = formationDragNum;
 
-  // Espelha estado da partida em data-state para acessibilidade/inspeção
   useEffect(() => {
     if (match.finished) {
       document.body.dataset.state = 'gameover';
@@ -71,7 +104,6 @@ export const SandboxArena: React.FC = () => {
     }
   }, [match.finished, match.paused, match.hasStarted]);
 
-  // Sons sutis de eventos da partida
   useEffect(() => {
     if (
       match.homeScore !== prevScoreRef.current.home ||
@@ -103,6 +135,7 @@ export const SandboxArena: React.FC = () => {
   }, []);
 
   const handleTogglePlay = useCallback(() => {
+    if (modalPlayerNum !== null) return;
     setMatch((prev) => {
       if (prev.finished) return prev;
       if (prev.paused) {
@@ -117,18 +150,34 @@ export const SandboxArena: React.FC = () => {
         if (!prev.hasStarted) {
           soundFx.playWhistle();
         }
+        setInteractionMode('TACTICS');
         return { ...flushed.state, paused: false, hasStarted: true };
       }
       return { ...prev, paused: true };
     });
-  }, []);
+  }, [modalPlayerNum]);
 
   const handleRestart = useCallback(() => {
     prevScoreRef.current = { home: 0, away: 0 };
     lastEventSoundRef.current = '';
     setDragPreview(null);
+    setFormationDragNum(null);
     setSelectedNum(null);
+    setModalPlayerNum(null);
+    setModalFeedback(null);
+    setInteractionMode('FORMATION');
     setMatch(createSandboxMatch());
+  }, []);
+
+  const handleSelectFormation = useCallback((formationId: FormationId) => {
+    soundFx.playTacticalMove();
+    setMatch((prev) => applyFormationPreset(prev, formationId));
+  }, []);
+
+  const handleToggleFormationEdit = useCallback(() => {
+    setInteractionMode((prev) => (prev === 'FORMATION' ? 'TACTICS' : 'FORMATION'));
+    setDragPreview(null);
+    setFormationDragNum(null);
   }, []);
 
   const handleCycleSpeed = useCallback((speed: 0.5 | 1 | 2) => {
@@ -148,7 +197,50 @@ export const SandboxArena: React.FC = () => {
     soundFx.playTacticalMove();
   }, []);
 
-  // Atalhos de teclado: Espaço (Play/Pausa), R (Reiniciar), Esc (cancelar arrasto)
+  const handleCloseModal = useCallback(() => {
+    setModalPlayerNum(null);
+    setModalFeedback(null);
+    if (wasPlayingBeforeModalRef.current && !stateRef.current.finished) {
+      wasPlayingBeforeModalRef.current = false;
+      setMatch((prev) => (prev.finished ? prev : { ...prev, paused: false }));
+    }
+  }, []);
+
+  const handleApplyRuleFromModal = useCallback(
+    (preview: ParsedRulePreview) => {
+      if (modalPlayerNum === null) return;
+      const res = applySituationalRule(stateRef.current, modalPlayerNum, preview);
+      stateRef.current = res.state;
+      setMatch(res.state);
+      playOutcomeSound(res.outcome);
+
+      let text = '';
+      if (res.outcome === 'LEARNED') {
+        text = `✓ Entendeu e memorizou (${res.comprehension}% — Aprendido).`;
+      } else if (res.outcome === 'PARTIAL') {
+        text = `~ Entendeu parcialmente (${res.comprehension}%). Reforce durante a partida para fixar 100%.`;
+      } else if (res.outcome === 'CONFUSED') {
+        text = `? Não entendeu de primeira (${res.comprehension}%). Jogue alguns segundos e repita a ordem.`;
+      } else if (res.outcome === 'COOLDOWN') {
+        text = 'Deixe a bola rolar pelo menos 3s antes de reforçar a mesma instrução.';
+      }
+      setModalFeedback({ outcome: res.outcome, comprehension: res.comprehension, text });
+    },
+    [modalPlayerNum, playOutcomeSound]
+  );
+
+  const handleForgetSingleItem = useCallback(
+    (id: string) => {
+      if (modalPlayerNum === null) return;
+      const updated = forgetInstructionOrRule(stateRef.current, modalPlayerNum, id);
+      stateRef.current = updated;
+      setMatch(updated);
+      soundFx.playTacticalMove();
+    },
+    [modalPlayerNum]
+  );
+
+  // Atalhos de teclado
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -157,15 +249,20 @@ export const SandboxArena: React.FC = () => {
         e.preventDefault();
         handleTogglePlay();
       } else if (e.key === 'r' || e.key === 'R') {
-        handleRestart();
+        if (modalPlayerNum === null) handleRestart();
       } else if (e.key === 'Escape') {
-        setDragPreview(null);
-        setSelectedNum(null);
+        if (modalPlayerNum !== null) {
+          handleCloseModal();
+        } else {
+          setDragPreview(null);
+          setFormationDragNum(null);
+          setSelectedNum(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleRestart]);
+  }, [handleTogglePlay, handleRestart, modalPlayerNum, handleCloseModal]);
 
   // Loop de simulação + renderização Canvas em 60 FPS
   useEffect(() => {
@@ -205,13 +302,11 @@ export const SandboxArena: React.FC = () => {
         stateRef.current = next;
         uiSyncAccum += rawDt;
 
-        // Dispara apito final exatamente ao encerrar
         if (next.finished && !cur.finished) {
           soundFx.playWhistle();
           setMatch(next);
           uiSyncAccum = 0;
         } else if (uiSyncAccum >= 0.08) {
-          // Atualiza HUD React ~12.5 Hz mantendo o canvas em 60 FPS
           setMatch(next);
           uiSyncAccum = 0;
         }
@@ -234,6 +329,8 @@ export const SandboxArena: React.FC = () => {
               hoveredPlayerNumber: hoveredRef.current,
               selectedPlayerNumber: selectedRef.current,
               dragPreview: dragRef.current,
+              interactionMode: modeRef.current,
+              formationDragNum: formDragRef.current,
               nowMs: now,
             }
           );
@@ -267,30 +364,44 @@ export const SandboxArena: React.FC = () => {
     }
 
     setSelectedNum(hit.number);
-    if (hit.number === 1) return; // Goleiro apenas selecionável para ver atributos
+    if (hit.number === 1) return;
 
     e.currentTarget.setPointerCapture(e.pointerId);
-    const pp = canvasToPitch(cp, transformRef.current);
-    setDragPreview({
+    pointerDownRef.current = {
       playerNumber: hit.number,
-      origin: { ...hit.pos },
-      target: pp,
-      intent: null,
-    });
+      originCanvas: cp,
+      originPitch: { ...hit.pos },
+      moved: false,
+    };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const cp = getCanvasPoint(e);
-    const activeDrag = dragRef.current;
+    const down = pointerDownRef.current;
 
-    if (activeDrag) {
+    if (down) {
+      const moveDist = Math.hypot(cp.x - down.originCanvas.x, cp.y - down.originCanvas.y);
+      if (!down.moved && moveDist < 6) {
+        return;
+      }
+      down.moved = true;
       const pp = canvasToPitch(cp, transformRef.current);
-      const previewCmd = inferCommandFromDrag(stateRef.current, activeDrag.playerNumber, pp);
-      setDragPreview({
-        ...activeDrag,
-        target: previewCmd ? previewCmd.targetPoint : pp,
-        intent: previewCmd?.intent ?? null,
-      });
+
+      if (modeRef.current === 'FORMATION') {
+        setFormationDragNum(down.playerNumber);
+        const updated = movePlayerFormationPos(stateRef.current, down.playerNumber, pp);
+        stateRef.current = updated;
+        setMatch(updated);
+      } else {
+        const previewCmd = inferCommandFromDrag(stateRef.current, down.playerNumber, pp);
+        setDragPreview({
+          playerNumber: down.playerNumber,
+          origin: down.originPitch,
+          target: previewCmd ? previewCmd.targetPoint : pp,
+          intent: previewCmd?.intent ?? null,
+          situationLabel: previewCmd?.situation.summaryLabel,
+        });
+      }
       return;
     }
 
@@ -299,15 +410,34 @@ export const SandboxArena: React.FC = () => {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const activeDrag = dragRef.current;
-    if (!activeDrag) return;
+    const down = pointerDownRef.current;
+    if (!down) return;
+    pointerDownRef.current = null;
+
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
 
+    // Clique curto (< 6px): pausa automaticamente e abre card situacional (voz/texto)
+    if (!down.moved) {
+      setDragPreview(null);
+      setFormationDragNum(null);
+      wasPlayingBeforeModalRef.current = !stateRef.current.paused;
+      setMatch((prev) => (prev.finished ? prev : { ...prev, paused: true }));
+      setModalFeedback(null);
+      setModalPlayerNum(down.playerNumber);
+      return;
+    }
+
+    if (modeRef.current === 'FORMATION') {
+      setFormationDragNum(null);
+      soundFx.playTacticalMove();
+      return;
+    }
+
     const cp = getCanvasPoint(e);
     const pp = canvasToPitch(cp, transformRef.current);
-    const cmd = inferCommandFromDrag(stateRef.current, activeDrag.playerNumber, pp);
+    const cmd = inferCommandFromDrag(stateRef.current, down.playerNumber, pp);
     setDragPreview(null);
 
     if (cmd) {
@@ -319,7 +449,9 @@ export const SandboxArena: React.FC = () => {
   };
 
   const handlePointerCancel = () => {
+    pointerDownRef.current = null;
     setDragPreview(null);
+    setFormationDragNum(null);
   };
 
   const totalPoss = Math.max(
@@ -328,11 +460,17 @@ export const SandboxArena: React.FC = () => {
   );
   const homePossPct = Math.round((match.stats.homePossessionSec / totalPoss) * 100);
 
-  const inspectedNumber = dragPreview?.playerNumber ?? hoveredNum ?? selectedNum;
+  const inspectedNumber =
+    formationDragNum ?? dragPreview?.playerNumber ?? hoveredNum ?? selectedNum;
   const inspectedPlayer = inspectedNumber
     ? match.players.find((p) => p.side === 'HOME' && p.number === inspectedNumber) ?? null
     : null;
   const inspectedTopInstr = inspectedPlayer?.learnedInstructions[0] ?? null;
+  const inspectedTopRule = inspectedPlayer?.situationalRules[0] ?? null;
+
+  const modalPlayer = modalPlayerNum
+    ? match.players.find((p) => p.side === 'HOME' && p.number === modalPlayerNum) ?? null
+    : null;
 
   const queuedCount = match.players.filter(
     (p) => p.side === 'HOME' && p.queuedCommand !== null
@@ -342,7 +480,6 @@ export const SandboxArena: React.FC = () => {
     <div className="h-screen w-screen overflow-hidden bg-[#0B1210] text-[#EDF3EF] flex flex-col select-none">
       {/* === BARRA SUPERIOR MÍNIMA === */}
       <header className="h-[54px] shrink-0 border-b border-[#1D2E26] bg-[#0D1613] px-3 md:px-5 flex items-center justify-between gap-2">
-        {/* Placar + Relógio */}
         <div className="flex items-center gap-2.5 md:gap-3.5">
           <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-[#08100C] border border-[#22352C]">
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true" />
@@ -389,7 +526,6 @@ export const SandboxArena: React.FC = () => {
           </div>
         </div>
 
-        {/* Controles diretos */}
         <div className="flex items-center gap-1.5 md:gap-2">
           <button
             type="button"
@@ -403,6 +539,21 @@ export const SandboxArena: React.FC = () => {
               Espaço
             </kbd>
           </button>
+
+          {match.hasStarted && match.paused && !match.finished && (
+            <button
+              type="button"
+              onClick={handleToggleFormationEdit}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                interactionMode === 'FORMATION'
+                  ? 'bg-emerald-950/70 border-emerald-400/55 text-emerald-200'
+                  : 'bg-[#09110D] border-[#22352C] text-[#B7CABF] hover:text-[#EDF3EF]'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Formação</span>
+            </button>
+          )}
 
           <div className="hidden sm:flex items-center rounded-lg bg-[#09110D] border border-[#22352C] p-0.5">
             {([0.5, 1, 2] as const).map((spd) => (
@@ -456,6 +607,35 @@ export const SandboxArena: React.FC = () => {
         </div>
       </header>
 
+      {/* === FAIXA DE FORMAÇÃO (PES) — antes do Play ou ao clicar Formação na pausa === */}
+      {interactionMode === 'FORMATION' && !match.finished && (
+        <div className="shrink-0 bg-[#0A1510] border-b border-[#1D3027] px-3 md:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
+              Esquema:
+            </span>
+            {FORMATION_LIST.map((fid) => (
+              <button
+                key={fid}
+                type="button"
+                onClick={() => handleSelectFormation(fid)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono-num font-bold border transition-colors cursor-pointer ${
+                  match.homeFormation === fid
+                    ? 'bg-emerald-500 text-[#06130E] border-emerald-300'
+                    : 'bg-[#0F1E17] border-[#253D32] text-[#B8CCC1] hover:text-white'
+                }`}
+              >
+                {fid}
+              </button>
+            ))}
+          </div>
+
+          <div className="text-[11px] text-[#9BB4A7]">
+            Arraste os botões verdes para mover a posição (ex.: <strong className="text-emerald-300">ME → SA</strong>) · Clique num botão para falar/digitar uma situação
+          </div>
+        </div>
+      )}
+
       {/* === CAMPO 2D CENTRAL === */}
       <main ref={containerRef} className="relative flex-1 min-h-0 w-full bg-[#0B1210]">
         <canvas
@@ -466,16 +646,15 @@ export const SandboxArena: React.FC = () => {
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
           onPointerLeave={() => {
-            if (!dragRef.current) setHoveredNum(null);
+            if (!pointerDownRef.current) setHoveredNum(null);
           }}
           className={`block w-full h-full touch-none ${
-            dragPreview ? 'cursor-grabbing' : hoveredNum ? 'cursor-grab' : 'cursor-default'
+            dragPreview || formationDragNum ? 'cursor-grabbing' : hoveredNum ? 'cursor-grab' : 'cursor-default'
           }`}
         />
 
-        {/* Pill inicial não-bloqueante no topo (não cobre botões centrais nem setas pré-kickoff) */}
         {!match.hasStarted && match.paused && !match.finished && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex flex-col items-center gap-1.5 z-10">
+          <div className="pointer-events-none absolute inset-x-0 top-2.5 flex justify-center z-10">
             <button
               type="button"
               onClick={handleTogglePlay}
@@ -484,20 +663,15 @@ export const SandboxArena: React.FC = () => {
               <Play className="w-4 h-4 fill-current" />
               Dar Play (Espaço)
             </button>
-            <div className="px-3.5 py-0.5 rounded-full bg-[#0B1210]/88 border border-[#2A4035] text-[11px] text-[#C4D6CC]">
-              Arraste os botões verdes para dar instruções · ex.: puxe o <strong className="text-emerald-300">#11</strong> entre os zagueiros
-            </div>
           </div>
         )}
 
-        {/* Banner discreto de instrução enfileirada na pausa */}
-        {match.hasStarted && match.paused && !match.finished && queuedCount > 0 && (
+        {match.hasStarted && match.paused && !match.finished && queuedCount > 0 && interactionMode === 'TACTICS' && (
           <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10 px-3.5 py-1.5 rounded-full bg-cyan-950/90 border border-cyan-400/55 text-cyan-200 text-xs font-semibold shadow-lg">
             {queuedCount} {queuedCount === 1 ? 'instrução planejada' : 'instruções planejadas'} · Dê Play para executar
           </div>
         )}
 
-        {/* Banner de GOL */}
         {match.goalBanner && (
           <div
             role="status"
@@ -519,7 +693,6 @@ export const SandboxArena: React.FC = () => {
           </div>
         )}
 
-        {/* Fim de jogo (00:00) */}
         {match.finished && (
           <div className="absolute inset-0 z-30 bg-black/70 flex items-center justify-center p-4">
             <div className="w-full max-w-sm rounded-2xl bg-[#101B16] border border-[#283F34] p-6 text-center space-y-4 shadow-2xl">
@@ -561,6 +734,18 @@ export const SandboxArena: React.FC = () => {
         )}
       </main>
 
+      {/* === CARD SITUACIONAL (CLIQUE NO JOGADOR) === */}
+      {modalPlayer && (
+        <PlayerInstructionModal
+          player={modalPlayer}
+          state={match}
+          lastFeedback={modalFeedback}
+          onApplyRule={handleApplyRuleFromModal}
+          onForgetItem={handleForgetSingleItem}
+          onClose={handleCloseModal}
+        />
+      )}
+
       {/* === RODAPÉ CONTEXTUAL FINO === */}
       <footer className="h-[46px] shrink-0 border-t border-[#1D2E26] bg-[#0D1613] px-3 md:px-5 flex items-center justify-between gap-3 text-xs">
         {inspectedPlayer ? (
@@ -573,7 +758,7 @@ export const SandboxArena: React.FC = () => {
             </span>
             <span className="text-[#3C5247] shrink-0">·</span>
             <span className="font-mono-num shrink-0">
-              QI Tático{' '}
+              QI{' '}
               <strong
                 className={
                   inspectedPlayer.attributes.tacticalIQ >= 80
@@ -586,11 +771,23 @@ export const SandboxArena: React.FC = () => {
                 {inspectedPlayer.attributes.tacticalIQ}
               </strong>
             </span>
-            <span className="hidden sm:inline font-mono-num text-[#8CA699] shrink-0">
-              Vel {inspectedPlayer.attributes.speed}
-            </span>
 
-            {inspectedTopInstr ? (
+            {inspectedTopRule ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[#3C5247] shrink-0">·</span>
+                <span className="truncate text-sky-200 font-medium">
+                  {inspectedTopRule.summaryLabel} ({inspectedTopRule.comprehension}%)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleForgetPlayer(inspectedPlayer.number)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#15221C] hover:bg-[#1E3128] border border-[#2A4136] text-[11px] text-[#C2D4CB] shrink-0 cursor-pointer"
+                >
+                  <Eraser className="w-3 h-3" />
+                  Limpar
+                </button>
+              </div>
+            ) : inspectedTopInstr ? (
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[#3C5247] shrink-0">·</span>
                 <span
@@ -602,8 +799,7 @@ export const SandboxArena: React.FC = () => {
                         : 'text-rose-300'
                   }`}
                 >
-                  {INTENT_LABELS[inspectedTopInstr.intent]} ({inspectedTopInstr.comprehension}% —{' '}
-                  {STATUS_LABELS[inspectedTopInstr.status]})
+                  {INTENT_LABELS[inspectedTopInstr.intent]} · {inspectedTopInstr.situation.summaryLabel} ({inspectedTopInstr.comprehension}% — {STATUS_LABELS[inspectedTopInstr.status]})
                 </span>
                 <button
                   type="button"
@@ -611,24 +807,25 @@ export const SandboxArena: React.FC = () => {
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#15221C] hover:bg-[#1E3128] border border-[#2A4136] text-[11px] text-[#C2D4CB] shrink-0 cursor-pointer"
                 >
                   <Eraser className="w-3 h-3" />
-                  Esquecer
+                  Limpar
                 </button>
               </div>
             ) : (
               <span className="text-[#789285] truncate">
                 {inspectedPlayer.number === 1
                   ? 'Goleiro automático'
-                  : 'Sem instrução memorizada — arraste para ensinar'}
+                  : interactionMode === 'FORMATION'
+                    ? 'Arraste p/ reposicionar · Clique p/ instruir por voz/texto'
+                    : 'Arraste p/ seta contextual · Clique p/ instruir por voz/texto'}
               </span>
             )}
           </div>
         ) : (
           <div className="flex items-center gap-2 text-[#8BA598] truncate">
             <span>
-              Clique e arraste um botão verde (ao vivo ou pausado) para mandar correr.
-            </span>
-            <span className="hidden md:inline text-[#617B6E]">
-              · Dica: #11 (QI 32) precisa repetir · #7 (QI 90) pega de primeira.
+              {interactionMode === 'FORMATION'
+                ? 'Monte sua formação estilo PES e clique em um botão para dar ordens situacionais.'
+                : 'Arraste um botão para dar seta contextual · Clique em um botão para falar ou digitar uma situação.'}
             </span>
           </div>
         )}

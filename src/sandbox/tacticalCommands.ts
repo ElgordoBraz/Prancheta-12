@@ -1,12 +1,19 @@
 import {
+  captureSituationSnapshot,
+  matchesSituationSnapshot,
+  resolveDynamicOrderTarget,
+} from './situationDetector';
+import {
   ActiveOrder,
   BallZoneBucket,
   ComprehensionStatus,
   LearnedInstruction,
+  ParsedRulePreview,
   PITCH_HEIGHT,
   PITCH_WIDTH,
   SandboxMatchState,
   SandboxPlayer,
+  SituationalRule,
   TacticalCommand,
   TacticalIntentKind,
   Vec2,
@@ -25,6 +32,7 @@ export const INTENT_LABELS: Record<TacticalIntentKind, string> = {
   HOLD_POSITION: 'Posicionar',
   DROP_SHORT: 'Aproximar',
   PRESS_TARGET: 'Pressionar',
+  COVER_GK: 'Cobrir GK',
 };
 
 export const STATUS_LABELS: Record<ComprehensionStatus, string> = {
@@ -71,7 +79,7 @@ export function inferCommandFromDrag(
   playerNumber: number,
   rawTargetPoint: Vec2
 ): TacticalCommand | null {
-  if (playerNumber === 1) return null; // Goleiro não recebe instrução de arrasto na V0
+  if (playerNumber === 1) return null; // Goleiro não recebe instrução de arrasto na V1
   const player = state.players.find((p) => p.side === 'HOME' && p.number === playerNumber);
   if (!player) return null;
 
@@ -85,27 +93,38 @@ export function inferCommandFromDrag(
   if (Math.hypot(dx, dy) < 3) return null;
 
   const phase = state.possession === 'HOME' ? 'ATTACK' : 'DEFENSE';
+  const ballContext = getBallZoneBucket(state.ball.pos);
   const movesInward =
     Math.abs(targetPoint.y - PITCH_HEIGHT / 2) < Math.abs(player.pos.y - PITCH_HEIGHT / 2) - 1.5;
 
-  let intent: TacticalIntentKind = 'HOLD_POSITION';
+  let baseIntent: TacticalIntentKind = 'HOLD_POSITION';
   if (phase === 'DEFENSE') {
-    intent = 'PRESS_TARGET';
+    baseIntent = 'PRESS_TARGET';
   } else if (dx >= 5 && (targetPoint.x >= 62 || movesInward)) {
-    intent = 'RUN_CHANNEL';
+    baseIntent = 'RUN_CHANNEL';
   } else if (dx <= -5) {
-    intent = 'DROP_SHORT';
+    baseIntent = 'DROP_SHORT';
   }
+
+  // Captura automaticamente a estrutura do lance (ex: goleiro exposto 1x1)
+  const { snapshot, resolvedIntent } = captureSituationSnapshot(
+    state,
+    player,
+    targetPoint,
+    baseIntent,
+    ballContext
+  );
 
   return {
     id: `cmd_${playerNumber}_${Math.round(state.elapsedSec * 100)}_${Math.round(targetPoint.x)}_${Math.round(targetPoint.y)}`,
     playerNumber,
     phase,
-    ballContext: getBallZoneBucket(state.ball.pos),
-    intent,
+    ballContext,
+    intent: resolvedIntent,
     originSnapshot: { ...player.pos },
     targetPoint,
     relativeOffset: { x: dx, y: dy },
+    situation: snapshot,
     source: 'DRAG',
     createdAtSec: state.elapsedSec,
   };
@@ -113,6 +132,9 @@ export function inferCommandFromDrag(
 
 function isSimilarInstruction(existing: LearnedInstruction, command: TacticalCommand): boolean {
   if (existing.phase !== command.phase) return false;
+  if (existing.situation.tag === command.situation.tag && existing.intent === command.intent) {
+    return true;
+  }
   if (!areBucketsCompatible(existing.ballContext, command.ballContext)) return false;
 
   if (dist(existing.targetPoint, command.targetPoint) <= 24) return true;
@@ -135,6 +157,9 @@ export function countLearnedPatterns(players: SandboxPlayer[]): number {
     if (p.side !== 'HOME') continue;
     for (const instr of p.learnedInstructions) {
       if (instr.status === 'LEARNED') count += 1;
+    }
+    for (const rule of p.situationalRules) {
+      if (rule.status === 'LEARNED') count += 1;
     }
   }
   return count;
@@ -172,6 +197,7 @@ function deliverCommandToPlayer(
       intent: command.intent,
       targetPoint: { ...command.targetPoint },
       relativeOffset: { ...command.relativeOffset },
+      situation: { ...command.situation },
       comprehension,
       repetitions: prev.repetitions + 1,
       status,
@@ -190,6 +216,7 @@ function deliverCommandToPlayer(
       intent: command.intent,
       targetPoint: { ...command.targetPoint },
       relativeOffset: { ...command.relativeOffset },
+      situation: { ...command.situation },
       comprehension,
       repetitions: 1,
       status,
@@ -208,8 +235,12 @@ function deliverCommandToPlayer(
     activeOrder = {
       instructionId: activeInstr.id,
       intent: activeInstr.intent,
+      phase: activeInstr.phase,
+      targetMode: activeInstr.situation.targetMode,
+      situationTag: activeInstr.situation.tag,
       origin: { ...player.pos },
       target: { ...command.targetPoint },
+      relativeOffset: { ...command.relativeOffset },
       delayRemaining: 0,
       durationRemaining: 4.5,
       fromMemory: false,
@@ -224,8 +255,12 @@ function deliverCommandToPlayer(
     activeOrder = {
       instructionId: activeInstr.id,
       intent: activeInstr.intent,
+      phase: activeInstr.phase,
+      targetMode: 'BLENDED_TARGET',
+      situationTag: activeInstr.situation.tag,
       origin: { ...player.pos },
       target: partialTarget,
+      relativeOffset: { ...command.relativeOffset },
       delayRemaining: 0.35,
       durationRemaining: 3.2,
       fromMemory: false,
@@ -233,7 +268,6 @@ function deliverCommandToPlayer(
     };
   } else {
     symbol = '?';
-    // Confuso: não executa a corrida agora; precisa repetir para compreender
     activeOrder = null;
   }
 
@@ -270,7 +304,7 @@ export function applyTacticalCommand(
 
   const targetPlayer = state.players[idx];
 
-  // Na pausa tática: anti-cheese — apenas 1 seta enfileirada por jogador (substitui anterior)
+  // Na pausa tática: anti-cheese — apenas 1 seta enfileirada por jogador
   if (state.paused) {
     const players = state.players.map((p, i) =>
       i === idx ? { ...p, queuedCommand: command } : p
@@ -285,7 +319,6 @@ export function applyTacticalCommand(
     };
   }
 
-  // Guarda anti-duplo-drop no mesmo instante
   if (state.elapsedSec - targetPlayer.lastCommandDeliveredSec < 0.5) {
     return {
       state,
@@ -309,6 +342,112 @@ export function applyTacticalCommand(
     },
     outcome: delivered.outcome,
     comprehension: delivered.comprehension,
+  };
+}
+
+export function applySituationalRule(
+  state: SandboxMatchState,
+  playerNumber: number,
+  preview: ParsedRulePreview
+): CommandApplicationResult {
+  const idx = state.players.findIndex(
+    (p) => p.side === 'HOME' && p.number === playerNumber
+  );
+  if (idx < 0 || playerNumber === 1) {
+    return { state, outcome: 'IGNORED', comprehension: 0 };
+  }
+
+  const player = state.players[idx];
+  const existingIdx = player.situationalRules.findIndex(
+    (r) =>
+      r.trigger === preview.trigger &&
+      r.action === preview.action &&
+      r.targetPlayerNumber === preview.targetPlayerNumber
+  );
+
+  // Anti-cheese: impede spammar "Aplicar ordem" 3x com o relógio parado
+  if (existingIdx >= 0) {
+    const existing = player.situationalRules[existingIdx];
+    const dtSinceLast = state.elapsedSec - existing.lastReinforcedSec;
+    if (dtSinceLast < 3.0) {
+      return {
+        state,
+        outcome: 'COOLDOWN',
+        comprehension: existing.comprehension,
+      };
+    }
+  }
+
+  const gain = computeComprehensionGain(player.attributes.tacticalIQ);
+  let nextRules: SituationalRule[];
+  let updatedRule: SituationalRule;
+
+  if (existingIdx >= 0) {
+    const prev = player.situationalRules[existingIdx];
+    const comprehension = Math.min(100, prev.comprehension + gain);
+    const status = statusFromComprehension(comprehension);
+    updatedRule = {
+      ...prev,
+      rawText: preview.rawText,
+      summaryLabel: preview.summaryLabel,
+      comprehension,
+      repetitions: prev.repetitions + 1,
+      status,
+      lastReinforcedSec: state.elapsedSec,
+    };
+    nextRules = player.situationalRules.map((r, i) => (i === existingIdx ? updatedRule : r));
+  } else {
+    const comprehension = Math.min(100, gain);
+    const status = statusFromComprehension(comprehension);
+    updatedRule = {
+      id: `rule_${playerNumber}_${Math.round(state.elapsedSec * 100)}_${player.situationalRules.length + 1}`,
+      playerNumber,
+      trigger: preview.trigger,
+      action: preview.action,
+      targetPlayerNumber: preview.targetPlayerNumber,
+      rawText: preview.rawText,
+      summaryLabel: preview.summaryLabel,
+      comprehension,
+      repetitions: 1,
+      status,
+      lastReinforcedSec: state.elapsedSec,
+    };
+    nextRules = [updatedRule, ...player.situationalRules]
+      .sort((a, b) => b.lastReinforcedSec - a.lastReinforcedSec)
+      .slice(0, 3);
+  }
+
+  const symbol: '✓' | '~' | '?' =
+    updatedRule.status === 'LEARNED' ? '✓' : updatedRule.status === 'PARTIAL' ? '~' : '?';
+
+  const players = state.players.map((p, i) =>
+    i === idx
+      ? {
+          ...p,
+          situationalRules: nextRules,
+          feedbackBadge: {
+            symbol,
+            status: updatedRule.status,
+            comprehension: updatedRule.comprehension,
+            timer: 2.1,
+          },
+          lastCommandDeliveredSec: state.elapsedSec,
+        }
+      : p
+  );
+
+  return {
+    state: {
+      ...state,
+      players,
+      stats: {
+        ...state.stats,
+        commandsGiven: state.stats.commandsGiven + 1,
+        patternsLearned: countLearnedPatterns(players),
+      },
+    },
+    outcome: updatedRule.status,
+    comprehension: updatedRule.comprehension,
   };
 }
 
@@ -354,15 +493,13 @@ export function findTriggeredInstruction(
   if (state.ball.carrierId === player.id) return null;
   if (player.learnedInstructions.length === 0) return null;
 
-  const phase = state.possession === 'HOME' ? 'ATTACK' : 'DEFENSE';
   const currentBucket = getBallZoneBucket(state.ball.pos);
 
   const candidates = player.learnedInstructions
     .filter(
       (instr) =>
         (instr.status === 'LEARNED' || instr.status === 'PARTIAL') &&
-        instr.phase === phase &&
-        areBucketsCompatible(instr.ballContext, currentBucket)
+        matchesSituationSnapshot(instr.situation, state, currentBucket, areBucketsCompatible)
     )
     .sort((a, b) => {
       if (a.status !== b.status) return a.status === 'LEARNED' ? -1 : 1;
@@ -372,29 +509,30 @@ export function findTriggeredInstruction(
   const best = candidates[0];
   if (!best) return null;
 
-  const blendedX = clamp(
-    best.targetPoint.x * 0.65 + (player.pos.x + best.relativeOffset.x) * 0.35,
-    2,
-    PITCH_WIDTH - 2
-  );
-  const blendedY = clamp(
-    best.targetPoint.y * 0.65 + (player.pos.y + best.relativeOffset.y) * 0.35,
-    2,
-    PITCH_HEIGHT - 2
+  const resolvedTarget = resolveDynamicOrderTarget(
+    best.situation.targetMode,
+    best.targetPoint,
+    best.relativeOffset,
+    player,
+    state
   );
 
   // Evita disparar corrida redundante se o jogador já estiver colado no alvo
-  if (dist(player.pos, { x: blendedX, y: blendedY }) < 5) return null;
+  if (dist(player.pos, resolvedTarget) < 5) return null;
 
   if (best.status === 'PARTIAL') {
     return {
       instructionId: best.id,
       intent: best.intent,
+      phase: best.phase,
+      targetMode: best.situation.targetMode,
+      situationTag: best.situation.tag,
       origin: { ...player.pos },
       target: {
-        x: clamp(player.pos.x + (blendedX - player.pos.x) * 0.7, 2, PITCH_WIDTH - 2),
-        y: clamp(player.pos.y + (blendedY - player.pos.y) * 0.7, 2, PITCH_HEIGHT - 2),
+        x: clamp(player.pos.x + (resolvedTarget.x - player.pos.x) * 0.7, 2, PITCH_WIDTH - 2),
+        y: clamp(player.pos.y + (resolvedTarget.y - player.pos.y) * 0.7, 2, PITCH_HEIGHT - 2),
       },
+      relativeOffset: { ...best.relativeOffset },
       delayRemaining: 0.4,
       durationRemaining: 3.1,
       fromMemory: true,
@@ -405,8 +543,12 @@ export function findTriggeredInstruction(
   return {
     instructionId: best.id,
     intent: best.intent,
+    phase: best.phase,
+    targetMode: best.situation.targetMode,
+    situationTag: best.situation.tag,
     origin: { ...player.pos },
-    target: { x: blendedX, y: blendedY },
+    target: resolvedTarget,
+    relativeOffset: { ...best.relativeOffset },
     delayRemaining: 0,
     durationRemaining: 4.2,
     fromMemory: true,
@@ -423,10 +565,38 @@ export function clearPlayerInstructions(
     return {
       ...p,
       learnedInstructions: [],
+      situationalRules: [],
       activeOrder: null,
       queuedCommand: null,
       feedbackBadge: null,
       memoryCooldown: 0,
+      holdForTargetTimer: 0,
+      activeRuleHint: null,
+    };
+  });
+
+  return {
+    ...state,
+    players,
+    stats: {
+      ...state.stats,
+      patternsLearned: countLearnedPatterns(players),
+    },
+  };
+}
+
+export function forgetInstructionOrRule(
+  state: SandboxMatchState,
+  playerNumber: number,
+  id: string
+): SandboxMatchState {
+  const players = state.players.map((p) => {
+    if (p.side !== 'HOME' || p.number !== playerNumber) return p;
+    return {
+      ...p,
+      learnedInstructions: p.learnedInstructions.filter((i) => i.id !== id),
+      situationalRules: p.situationalRules.filter((r) => r.id !== id),
+      activeOrder: p.activeOrder?.instructionId === id ? null : p.activeOrder,
     };
   });
 

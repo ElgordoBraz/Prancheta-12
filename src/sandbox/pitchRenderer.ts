@@ -3,6 +3,7 @@ import {
   BALL_RADIUS,
   GOAL_BOTTOM_Y,
   GOAL_TOP_Y,
+  InteractionMode,
   PITCH_HEIGHT,
   PITCH_WIDTH,
   PLAYER_RADIUS,
@@ -27,6 +28,7 @@ export interface DragPreview {
   origin: Vec2;
   target: Vec2;
   intent: TacticalIntentKind | null;
+  situationLabel?: string;
 }
 
 export interface RenderOptions {
@@ -34,6 +36,8 @@ export interface RenderOptions {
   hoveredPlayerNumber: number | null;
   selectedPlayerNumber: number | null;
   dragPreview: DragPreview | null;
+  interactionMode: InteractionMode;
+  formationDragNum: number | null;
   nowMs: number;
 }
 
@@ -156,11 +160,11 @@ function drawPillLabel(
   borderColor?: string
 ) {
   ctx.save();
-  ctx.font = '600 11px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = '600 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
   const metrics = ctx.measureText(text);
-  const padX = 8;
+  const padX = 7;
   const w = metrics.width + padX * 2;
-  const h = 21;
+  const h = 19;
   const rx = x - w / 2;
   const ry = y - h / 2;
 
@@ -184,7 +188,6 @@ function drawPillLabel(
 function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   const { offsetX, offsetY, width, height, scaleX, scaleY } = t;
 
-  // Sombra externa e moldura da prancheta
   ctx.save();
   ctx.fillStyle = '#07120D';
   ctx.beginPath();
@@ -195,7 +198,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.stroke();
   ctx.restore();
 
-  // Gramado base com listras sutis de corte
   ctx.save();
   ctx.beginPath();
   ctx.rect(offsetX, offsetY, width, height);
@@ -208,7 +210,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
     ctx.fillRect(offsetX + i * stripeW, offsetY, stripeW + 1, height);
   }
 
-  // Vinheta suave nas bordas para profundidade tática
   const vig = ctx.createRadialGradient(
     offsetX + width / 2,
     offsetY + height / 2,
@@ -222,7 +223,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.fillStyle = vig;
   ctx.fillRect(offsetX, offsetY, width, height);
 
-  // Corredores (half-spaces) muito sutis para leitura do facão
   ctx.strokeStyle = 'rgba(237, 243, 239, 0.065)';
   ctx.lineWidth = 1;
   ctx.setLineDash([6, 8]);
@@ -235,46 +235,38 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.setLineDash([]);
   ctx.restore();
 
-  // Linhas oficiais brancas
   ctx.save();
   ctx.strokeStyle = 'rgba(237, 243, 239, 0.42)';
   ctx.lineWidth = Math.max(1.4, t.unitScale * 0.2);
 
-  // Contorno externo
   ctx.strokeRect(offsetX, offsetY, width, height);
 
-  // Linha do meio-campo
   ctx.beginPath();
   ctx.moveTo(offsetX + width / 2, offsetY);
   ctx.lineTo(offsetX + width / 2, offsetY + height);
   ctx.stroke();
 
-  // Círculo central
   ctx.beginPath();
   ctx.arc(offsetX + width / 2, offsetY + height / 2, 9.15 * t.unitScale, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Ponto central
   ctx.fillStyle = 'rgba(237, 243, 239, 0.55)';
   ctx.beginPath();
   ctx.arc(offsetX + width / 2, offsetY + height / 2, Math.max(2.5, t.unitScale * 0.45), 0, Math.PI * 2);
   ctx.fill();
 
-  // Grandes áreas (16.5m)
   const penW = 16.5 * scaleX;
   const penH = 40.3 * scaleY;
   const penY = offsetY + (height - penH) / 2;
   ctx.strokeRect(offsetX, penY, penW, penH);
   ctx.strokeRect(offsetX + width - penW, penY, penW, penH);
 
-  // Pequenas áreas (5.5m)
   const sixW = 5.5 * scaleX;
   const sixH = 18.3 * scaleY;
   const sixY = offsetY + (height - sixH) / 2;
   ctx.strokeRect(offsetX, sixY, sixW, sixH);
   ctx.strokeRect(offsetX + width - sixW, sixY, sixW, sixH);
 
-  // Marcas do pênalti e meias-luas
   const penSpotOffset = 11 * scaleX;
   ctx.beginPath();
   ctx.arc(offsetX + penSpotOffset, offsetY + height / 2, Math.max(2, t.unitScale * 0.32), 0, Math.PI * 2);
@@ -289,7 +281,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.arc(offsetX + width - penSpotOffset, offsetY + height / 2, 9.15 * t.unitScale, Math.PI - 0.64, Math.PI + 0.64);
   ctx.stroke();
 
-  // Gols (balizas + redes discretas)
   const goalDepth = Math.max(9, 2.3 * scaleX);
   const gTop = offsetY + GOAL_TOP_Y * scaleY;
   const gH = (GOAL_BOTTOM_Y - GOAL_TOP_Y) * scaleY;
@@ -304,7 +295,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.fillRect(offsetX + width, gTop, goalDepth, gH);
   ctx.strokeRect(offsetX + width, gTop, goalDepth, gH);
 
-  // Seta sutil indicando direção de ataque do seu time (esq -> dir)
   ctx.strokeStyle = 'rgba(52, 211, 153, 0.16)';
   ctx.fillStyle = 'rgba(52, 211, 153, 0.16)';
   ctx.lineWidth = 2;
@@ -335,109 +325,124 @@ export function renderPitch(
 ) {
   ctx.clearRect(0, 0, canvasW, canvasH);
 
-  // Fundo externo
   ctx.fillStyle = '#0B1210';
   ctx.fillRect(0, 0, canvasW, canvasH);
 
-  // Gramado e marcações
   drawPitchMarkings(ctx, t);
 
   const pulse = 0.5 + 0.5 * Math.sin(opts.nowMs / 240);
   const btnRadius = Math.max(12, PLAYER_RADIUS * t.unitScale * 1.15);
 
-  // 1) Setas táticas ativas, da memória e enfileiradas na pausa
-  for (const player of state.players) {
-    if (player.side !== 'HOME') continue;
-    const pCanvas = pitchToCanvas(player.pos, t);
+  // Área sutil editável quando em modo Formação (PES)
+  if (opts.interactionMode === 'FORMATION') {
+    const fLeft = t.offsetX + 14 * t.scaleX;
+    const fTop = t.offsetY + 6 * t.scaleY;
+    const fW = (78 - 14) * t.scaleX;
+    const fH = (59 - 6) * t.scaleY;
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.045)';
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.28)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.roundRect(fLeft, fTop, fW, fH, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
 
-    // Seta ativa (manual ou disparada pela memória)
-    if (player.activeOrder) {
-      const targetC = pitchToCanvas(player.activeOrder.target, t);
-      if (player.activeOrder.status === 'LEARNED') {
+  // 1) Setas táticas ativas, da memória e enfileiradas na pausa (modo Táticas)
+  if (opts.interactionMode === 'TACTICS') {
+    for (const player of state.players) {
+      if (player.side !== 'HOME') continue;
+      const pCanvas = pitchToCanvas(player.pos, t);
+
+      if (player.activeOrder) {
+        const targetC = pitchToCanvas(player.activeOrder.target, t);
+        const arrowColor =
+          player.activeOrder.intent === 'COVER_GK'
+            ? '#38BDF8'
+            : player.activeOrder.status === 'LEARNED'
+              ? '#34D399'
+              : '#FBBF24';
+
         drawArrow(
           ctx,
           pCanvas,
           targetC,
-          '#34D399',
+          arrowColor,
           player.activeOrder.fromMemory ? 2.2 : 3.0,
-          player.activeOrder.fromMemory ? [7, 6] : [],
-          player.activeOrder.fromMemory ? 0.52 : 0.9,
+          player.activeOrder.fromMemory || player.activeOrder.status === 'PARTIAL' ? [7, 5] : [],
+          player.activeOrder.fromMemory ? 0.56 : 0.9,
           10
         );
-      } else if (player.activeOrder.status === 'PARTIAL') {
-        drawArrow(
+
+        ctx.save();
+        ctx.fillStyle = arrowColor;
+        ctx.globalAlpha = player.activeOrder.fromMemory ? 0.45 : 0.8;
+        ctx.beginPath();
+        ctx.arc(targetC.x, targetC.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (player.queuedCommand) {
+        const qTarget = pitchToCanvas(player.queuedCommand.targetPoint, t);
+        drawArrow(ctx, pCanvas, qTarget, '#67E8F9', 2.8, [7, 5], 0.92, 10);
+        ctx.save();
+        ctx.strokeStyle = '#67E8F9';
+        ctx.fillStyle = 'rgba(8, 51, 68, 0.88)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(qTarget.x, qTarget.y, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        const cond = player.queuedCommand.situation?.summaryLabel;
+        const label = `#${player.number} ↗ ${INTENT_LABELS[player.queuedCommand.intent]}${
+          cond ? ` · ${cond}` : ''
+        }`;
+        drawPillLabel(
           ctx,
-          pCanvas,
-          targetC,
-          '#FBBF24',
-          2.6,
-          [6, 5],
-          player.activeOrder.fromMemory ? 0.45 : 0.85,
-          9
+          label,
+          qTarget.x,
+          qTarget.y - 16,
+          'rgba(8, 51, 68, 0.94)',
+          '#CFFAFE',
+          'rgba(103, 232, 249, 0.55)'
         );
       }
-      // Pino discreto no alvo
-      ctx.save();
-      ctx.fillStyle = player.activeOrder.status === 'LEARNED' ? '#34D399' : '#FBBF24';
-      ctx.globalAlpha = player.activeOrder.fromMemory ? 0.4 : 0.78;
-      ctx.beginPath();
-      ctx.arc(targetC.x, targetC.y, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
     }
 
-    // Seta enfileirada durante a pausa tática
-    if (player.queuedCommand) {
-      const qTarget = pitchToCanvas(player.queuedCommand.targetPoint, t);
-      drawArrow(ctx, pCanvas, qTarget, '#67E8F9', 2.8, [7, 5], 0.92, 10);
+    // 2) Preview do arrasto atual
+    if (opts.dragPreview) {
+      const fromC = pitchToCanvas(opts.dragPreview.origin, t);
+      const toC = pitchToCanvas(opts.dragPreview.target, t);
+      drawArrow(ctx, fromC, toC, '#FDE68A', 3.4, [], 0.96, 12);
+
       ctx.save();
-      ctx.strokeStyle = '#67E8F9';
-      ctx.fillStyle = 'rgba(8, 51, 68, 0.88)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(qTarget.x, qTarget.y, 5.5, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.arc(toC.x, toC.y, 6, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
-      const label = `#${player.number} ↗ ${INTENT_LABELS[player.queuedCommand.intent]}`;
-      drawPillLabel(
-        ctx,
-        label,
-        qTarget.x,
-        qTarget.y - 16,
-        'rgba(8, 51, 68, 0.92)',
-        '#CFFAFE',
-        'rgba(103, 232, 249, 0.55)'
-      );
-    }
-  }
-
-  // 2) Preview do arrasto atual
-  if (opts.dragPreview) {
-    const fromC = pitchToCanvas(opts.dragPreview.origin, t);
-    const toC = pitchToCanvas(opts.dragPreview.target, t);
-    drawArrow(ctx, fromC, toC, '#FDE68A', 3.4, [], 0.96, 12);
-
-    ctx.save();
-    ctx.strokeStyle = '#FDE68A';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(toC.x, toC.y, 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    if (opts.dragPreview.intent) {
-      const tag = `#${opts.dragPreview.playerNumber} ↗ ${INTENT_LABELS[opts.dragPreview.intent]}`;
-      drawPillLabel(
-        ctx,
-        tag,
-        toC.x,
-        toC.y - 20,
-        'rgba(17, 24, 39, 0.92)',
-        '#FEF3C7',
-        'rgba(253, 230, 138, 0.6)'
-      );
+      if (opts.dragPreview.intent) {
+        const tag = `#${opts.dragPreview.playerNumber} ↗ ${INTENT_LABELS[opts.dragPreview.intent]}${
+          opts.dragPreview.situationLabel ? ` · ${opts.dragPreview.situationLabel}` : ''
+        }`;
+        drawPillLabel(
+          ctx,
+          tag,
+          toC.x,
+          toC.y - 20,
+          'rgba(17, 24, 39, 0.94)',
+          '#FEF3C7',
+          'rgba(253, 230, 138, 0.6)'
+        );
+      }
     }
   }
 
@@ -464,10 +469,12 @@ export function renderPitch(
     const isCarrier = state.ball.carrierId === player.id;
     const isHovered = isHome && opts.hoveredPlayerNumber === player.number;
     const isSelected = isHome && opts.selectedPlayerNumber === player.number;
-    const isDragging = opts.dragPreview?.playerNumber === player.number && isHome;
+    const isDragging =
+      isHome &&
+      (opts.dragPreview?.playerNumber === player.number ||
+        opts.formationDragNum === player.number);
     const isGK = player.role === 'GK';
 
-    // Halo do portador da bola
     if (isCarrier) {
       ctx.save();
       ctx.strokeStyle = isHome
@@ -480,43 +487,55 @@ export function renderPitch(
       ctx.restore();
     }
 
-    // Anel de hover / seleção (HOME)
     if (isHovered || isSelected || isDragging) {
       ctx.save();
       ctx.strokeStyle = isDragging ? '#FDE68A' : 'rgba(110, 231, 183, 0.85)';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.arc(pC.x, pC.y, btnRadius + 4, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Arco de compreensão para instrução mais recente em progresso
-    if (isHome && player.learnedInstructions.length > 0 && !isGK) {
-      const top = player.learnedInstructions[0];
-      const frac = Math.min(1, top.comprehension / 100);
-      ctx.save();
-      ctx.strokeStyle =
-        top.status === 'LEARNED'
-          ? 'rgba(52, 211, 153, 0.9)'
-          : top.status === 'PARTIAL'
-            ? 'rgba(251, 191, 36, 0.9)'
-            : 'rgba(248, 113, 113, 0.85)';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.arc(pC.x, pC.y, btnRadius + 2.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-      ctx.stroke();
-      ctx.restore();
+    // Arco de compreensão (considera instrução de arrasto ou regra situacional mais recente)
+    if (isHome && !isGK && (player.learnedInstructions.length > 0 || player.situationalRules.length > 0)) {
+      const topDrag = player.learnedInstructions[0];
+      const topRule = player.situationalRules[0];
+      const top =
+        topDrag && topRule
+          ? topDrag.lastReinforcedSec >= topRule.lastReinforcedSec
+            ? topDrag
+            : topRule
+          : topDrag ?? topRule;
+      if (top) {
+        const frac = Math.min(1, top.comprehension / 100);
+        ctx.save();
+        ctx.strokeStyle =
+          top.status === 'LEARNED'
+            ? 'rgba(52, 211, 153, 0.92)'
+            : top.status === 'PARTIAL'
+              ? 'rgba(251, 191, 36, 0.92)'
+              : 'rgba(248, 113, 113, 0.88)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(pC.x, pC.y, btnRadius + 2.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
-    // Sombra de contato do botão
+    // Indicador sutil de regra situacional ativa (ex: ponto ciano se possui regra falada/digitada)
+    const hasLearnedRule =
+      isHome &&
+      !isGK &&
+      player.situationalRules.some((r) => r.status === 'LEARNED' || r.status === 'PARTIAL');
+
     ctx.save();
     ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.beginPath();
     ctx.arc(pC.x + 1.5, pC.y + 2.5, btnRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Corpo do botão (efeito disco acrílico de futebol de botão)
     const fillColor = isHome
       ? isGK
         ? '#0D9488'
@@ -551,14 +570,12 @@ export function renderPitch(
     ctx.arc(pC.x, pC.y, btnRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Borda clara interna do botão
     ctx.strokeStyle = ringColor;
     ctx.lineWidth = Math.max(1.5, btnRadius * 0.12);
     ctx.beginPath();
     ctx.arc(pC.x, pC.y, btnRadius - 1.5, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Número (sem nomes no campo!)
     ctx.fillStyle = '#06140E';
     if (!isHome && !isGK) ctx.fillStyle = '#FFFFFF';
     ctx.font = `800 ${Math.round(btnRadius * 0.96)}px "Barlow Condensed", system-ui, sans-serif`;
@@ -567,12 +584,49 @@ export function renderPitch(
     ctx.fillText(String(player.number), pC.x, pC.y + 0.8);
     ctx.restore();
 
-    // Badge opcional de QI Tático abaixo do botão (toggle "Ver QI")
-    if (opts.showTacticalIQ && isHome && !isGK) {
+    if (hasLearnedRule) {
+      ctx.save();
+      ctx.fillStyle = '#38BDF8';
+      ctx.strokeStyle = '#082F49';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(pC.x - btnRadius * 0.78, pC.y - btnRadius * 0.78, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // No modo Formação (PES), exibe função abaixo do botão; no modo Táticas, exibe QI se toggle ligado
+    if (opts.interactionMode === 'FORMATION' && isHome) {
+      const roleBg =
+        opts.formationDragNum === player.number
+          ? 'rgba(120, 53, 15, 0.96)'
+          : 'rgba(6, 78, 59, 0.92)';
+      const roleText =
+        opts.formationDragNum === player.number ? '#FDE68A' : '#D1FAE5';
+      const roleLabel =
+        opts.formationDragNum === player.number
+          ? `#${player.number} · ${player.role}`
+          : player.role;
+      drawPillLabel(ctx, roleLabel, pC.x, pC.y + btnRadius + 11, roleBg, roleText, 'rgba(52, 211, 153, 0.35)');
+    } else if (opts.showTacticalIQ && isHome && !isGK) {
       const iq = player.attributes.tacticalIQ;
       const iqBg = iq >= 80 ? 'rgba(6, 78, 59, 0.94)' : iq >= 50 ? 'rgba(120, 53, 15, 0.94)' : 'rgba(127, 29, 29, 0.94)';
       const iqText = iq >= 80 ? '#A7F3D0' : iq >= 50 ? '#FDE68A' : '#FECACA';
       drawPillLabel(ctx, `QI ${iq}`, pC.x, pC.y + btnRadius + 11, iqBg, iqText);
+    }
+
+    // Tag discreta acima do botão quando uma regra situacional estiver agindo em campo
+    if (opts.interactionMode === 'TACTICS' && isHome && player.activeRuleHint) {
+      drawPillLabel(
+        ctx,
+        player.activeRuleHint,
+        pC.x,
+        pC.y - btnRadius - 12,
+        'rgba(8, 47, 73, 0.92)',
+        '#BAE6FD',
+        'rgba(56, 189, 248, 0.5)'
+      );
     }
 
     // Badge flutuante de reação imediata (✓ / ~ / ?)

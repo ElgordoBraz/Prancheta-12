@@ -1,4 +1,5 @@
-import { computeBaseAnchor, createInitialPlayers, getKickoffPosition } from './teams';
+import { computeBaseAnchor, createInitialPlayers, getKickoffPositionForPlayer } from './teams';
+import { isGkExposed1v1, resolveDynamicOrderTarget } from './situationDetector';
 import { findTriggeredInstruction } from './tacticalCommands';
 import {
   BALL_RADIUS,
@@ -38,7 +39,6 @@ function pointToSegmentDist(p: Vec2, a: Vec2, b: Vec2): number {
 }
 
 function playerMaxSpeed(player: SandboxPlayer): number {
-  // ~10.8 u/s para vel 60; ~14.4 u/s para vel 88 (ótimo ritmo para campo 100x65)
   return 6.4 + (player.attributes.speed / 100) * 9.2;
 }
 
@@ -53,6 +53,7 @@ export function createSandboxMatch(): SandboxMatchState {
     hasStarted: false,
     finished: false,
     speedMultiplier: 1,
+    homeFormation: '4-2-3-1',
     possession: 'HOME',
     homeScore: 0,
     awayScore: 0,
@@ -88,7 +89,7 @@ function resetPositionsForKickoff(
   kickoffSide: TeamSide
 ): { players: SandboxPlayer[]; carrierId: string; ballPos: Vec2 } {
   const updated = players.map((p) => {
-    const start = getKickoffPosition(p.side, p.number);
+    const start = getKickoffPositionForPlayer(p);
     return {
       ...p,
       pos: start,
@@ -96,6 +97,8 @@ function resetPositionsForKickoff(
       facing: p.side === 'HOME' ? 0 : Math.PI,
       activeOrder: null,
       memoryCooldown: p.side === 'HOME' ? 1.5 : 0,
+      holdForTargetTimer: 0,
+      activeRuleHint: null,
     };
   });
 
@@ -112,6 +115,17 @@ function resetPositionsForKickoff(
   return { players: updated, carrierId: carrier.id, ballPos };
 }
 
+function getActiveSituationalRule(
+  player: SandboxPlayer,
+  action: SandboxPlayer['situationalRules'][number]['action']
+) {
+  return (
+    player.situationalRules
+      .filter((r) => r.action === action && (r.status === 'LEARNED' || r.status === 'PARTIAL'))
+      .sort((a, b) => (a.status === 'LEARNED' ? -1 : b.status === 'LEARNED' ? 1 : 0))[0] ?? null
+  );
+}
+
 function chooseCarrierAction(
   carrier: SandboxPlayer,
   state: SandboxMatchState,
@@ -121,6 +135,8 @@ function chooseCarrierAction(
   target?: Vec2;
   targetPlayer?: SandboxPlayer;
   speed?: number;
+  holdForTarget?: boolean;
+  ruleHint?: string | null;
 } {
   const isHome = carrier.side === 'HOME';
   const attackDir = isHome ? 1 : -1;
@@ -142,14 +158,90 @@ function chooseCarrierAction(
     }
   }
 
-  // 1. Finalização na área ou zona perigosa com ângulo razoável
+  // Regras situacionais do portador (HOME)
+  const holdPassRule = isHome ? getActiveSituationalRule(carrier, 'HOLD_AND_PASS_ON_OPENING') : null;
+  const firstTimeRule = isHome ? getActiveSituationalRule(carrier, 'PASS_FIRST_TIME') : null;
+  const shootRule = isHome ? getActiveSituationalRule(carrier, 'SHOOT_AGGRESSIVE') : null;
+  const dribbleRule = isHome ? getActiveSituationalRule(carrier, 'DRIBBLE_TAKE_ON') : null;
+
+  // Regra prioritária: segurar bola e tocar quando o companheiro passando tiver janela limpa
+  if (holdPassRule && carrier.role !== 'GK') {
+    const targetMate = holdPassRule.targetPlayerNumber
+      ? teammates.find((t) => t.number === holdPassRule.targetPlayerNumber)
+      : teammates
+          .filter((t) => t.role !== 'GK' && t.pos.x >= carrier.pos.x - 10)
+          .sort((a, b) => b.vel.x - a.vel.x)[0];
+
+    if (targetMate) {
+      const matePassing =
+        targetMate.vel.x > 1.8 ||
+        targetMate.pos.x > carrier.pos.x - 6 ||
+        targetMate.activeOrder !== null;
+      const dMate = dist(carrier.pos, targetMate.pos);
+
+      if (matePassing && dMate >= 4.5 && dMate <= 46) {
+        const passSpeed = 25 + (carrier.attributes.passing / 100) * 9.5;
+        const flightTime = clamp(dMate / passSpeed, 0.22, 1.2);
+        const leadTarget: Vec2 = {
+          x: clamp(targetMate.pos.x + targetMate.vel.x * flightTime * 0.72 + attackDir * 1.8, 4, PITCH_WIDTH - 4),
+          y: clamp(targetMate.pos.y + targetMate.vel.y * flightTime * 0.55, 4, PITCH_HEIGHT - 4),
+        };
+
+        let laneBlocked = false;
+        for (const opp of opponents) {
+          if (opp.role === 'GK') continue;
+          if (pointToSegmentDist(opp.pos, carrier.pos, leadTarget) < 3.9) {
+            laneBlocked = true;
+            break;
+          }
+        }
+
+        if (!laneBlocked) {
+          return {
+            type: 'PASS',
+            target: leadTarget,
+            targetPlayer: targetMate,
+            speed: passSpeed + 1.5,
+            ruleHint: `Passe p/ #${targetMate.number}`,
+          };
+        }
+
+        const maxHold = holdPassRule.status === 'LEARNED' ? 1.85 : 0.95;
+        if (carrier.holdForTargetTimer < maxHold && nearestOppDist > 3.0) {
+          let awayX = 0;
+          let awayY = 0;
+          if (nearestOpp) {
+            const away = normalize({
+              x: carrier.pos.x - nearestOpp.pos.x,
+              y: carrier.pos.y - nearestOpp.pos.y,
+            });
+            awayX = away.x * 4;
+            awayY = away.y * 5;
+          }
+          return {
+            type: 'CARRY',
+            holdForTarget: true,
+            ruleHint: `Segurando p/ #${targetMate.number}`,
+            target: {
+              x: clamp(carrier.pos.x + attackDir * 3 + awayX, 6, PITCH_WIDTH - 6),
+              y: clamp(carrier.pos.y + awayY, 6, PITCH_HEIGHT - 6),
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // 1. Finalização na área ou zona perigosa (ampliada se SHOOT_AGGRESSIVE)
   const yDistFromCenter = Math.abs(carrier.pos.y - 32.5);
+  const shootRange = shootRule ? 35 : 24;
+  const shootWidth = shootRule ? 19 : 17;
   const inShootZone =
-    (distToGoal < 24 && yDistFromCenter < 17) || (distToGoal < 30 && yDistFromCenter < 11 && nearestOppDist > 4.5);
+    (distToGoal < shootRange && yDistFromCenter < shootWidth) ||
+    (distToGoal < (shootRule ? 38 : 30) && yDistFromCenter < 12 && nearestOppDist > 4.2);
 
   if (inShootZone && carrier.role !== 'GK') {
     const gk = opponents.find((p) => p.role === 'GK');
-    // Mira no canto oposto ao posicionamento do goleiro
     const preferTop = gk ? gk.pos.y > 32.5 : rng() < 0.5;
     const spread = (rng() - 0.5) * 4.2;
     const aimY = clamp(
@@ -162,10 +254,11 @@ function chooseCarrierAction(
       type: 'SHOOT',
       target: { x: oppGoalX, y: aimY },
       speed: shotSpeed,
+      ruleHint: shootRule ? 'Finalizando' : null,
     };
   }
 
-  // 2. Avaliar passes (com bônus enorme para colegas fazendo facão / RUN_CHANNEL!)
+  // 2. Avaliar passes (com bônus enorme para facão / RUN_CHANNEL e PASS_FIRST_TIME)
   let bestTeammate: SandboxPlayer | null = null;
   let bestScore = -Infinity;
   let bestPassTarget: Vec2 = carrier.pos;
@@ -175,7 +268,6 @@ function chooseCarrierAction(
     const d = dist(carrier.pos, mate.pos);
     if (d < 5.5 || d > 44) continue;
 
-    // Progresso no campo em direção ao gol adversário
     const progress = (mate.pos.x - carrier.pos.x) * attackDir;
     if (progress < -18 && nearestOppDist > 6.5) continue;
 
@@ -183,7 +275,6 @@ function chooseCarrierAction(
       mate.activeOrder?.intent === 'RUN_CHANNEL' &&
       mate.activeOrder.delayRemaining <= 0.15;
 
-    // Projeção futura para bola enfiada na corrida
     const passSpeed = 24 + (carrier.attributes.passing / 100) * 9.5;
     const flightTime = clamp(d / passSpeed, 0.25, 1.35);
     const leadTarget: Vec2 = isMakingChannelRun
@@ -196,7 +287,6 @@ function chooseCarrierAction(
           y: clamp(mate.pos.y + mate.vel.y * flightTime * 0.35, 4, PITCH_HEIGHT - 4),
         };
 
-    // Checa interceptadores na linha do passe
     let laneRisk = 0;
     for (const opp of opponents) {
       if (opp.role === 'GK') continue;
@@ -205,17 +295,21 @@ function chooseCarrierAction(
       else if (segDist < 5.8) laneRisk += 10;
     }
 
-    // Espaço livre ao redor do recebedor
     let minMateOppDist = Infinity;
     for (const opp of opponents) {
       const od = dist(leadTarget, opp.pos);
       if (od < minMateOppDist) minMateOppDist = od;
     }
 
-    // Avalia se está à frente e livre
     const openness = clamp(minMateOppDist, 0, 14) * 2.1;
     const channelBonus = isMakingChannelRun ? 40 : 0;
     const visionBonus = isMakingChannelRun ? (carrier.attributes.passing / 100) * 14 : 0;
+    const firstTimeBonus =
+      firstTimeRule && (!firstTimeRule.targetPlayerNumber || firstTimeRule.targetPlayerNumber === mate.number)
+        ? firstTimeRule.status === 'LEARNED'
+          ? 52
+          : 26
+        : 0;
     const forwardBonus = progress * 1.15;
     const safetyBonus = nearestOppDist < 5.5 && progress > -10 ? 18 : 0;
     const randomJitter = (rng() - 0.5) * 6;
@@ -224,6 +318,7 @@ function chooseCarrierAction(
       openness +
       channelBonus +
       visionBonus +
+      firstTimeBonus +
       forwardBonus +
       safetyBonus -
       laneRisk -
@@ -237,20 +332,19 @@ function chooseCarrierAction(
     }
   }
 
-  // Preferir enfiada imediatamente quando alguém dispara no facão com nota boa
   const wantsThroughBall =
     bestTeammate?.activeOrder?.intent === 'RUN_CHANNEL' && bestScore > 12;
+  const passThreshold = dribbleRule && nearestOppDist > 4.2 ? 38 : firstTimeRule ? 10 : 22;
 
   if (
     bestTeammate &&
     (wantsThroughBall ||
       (nearestOppDist < 6.2 && bestScore > 2) ||
-      (bestScore > 22 && rng() < 0.72) ||
+      (bestScore > passThreshold && rng() < (firstTimeRule ? 0.92 : 0.72)) ||
       (carrier.role === 'GK' && bestScore > -10))
   ) {
     const d = dist(carrier.pos, bestPassTarget);
     const passSpeed = 24 + (carrier.attributes.passing / 100) * 9.5 + (wantsThroughBall ? 2.5 : 0);
-    // Pequena imprecisão natural conforme atributo de passe
     const inaccuracy = (1 - carrier.attributes.passing / 100) * (d * 0.08 + 0.5);
     const targetWithError: Vec2 = {
       x: clamp(bestPassTarget.x + (rng() - 0.5) * inaccuracy * 2, 3, PITCH_WIDTH - 3),
@@ -261,10 +355,11 @@ function chooseCarrierAction(
       target: targetWithError,
       targetPlayer: bestTeammate,
       speed: passSpeed,
+      ruleHint: firstTimeRule && firstTimeRule.targetPlayerNumber === bestTeammate.number ? `1ª p/ #${bestTeammate.number}` : null,
     };
   }
 
-  // 3. Conduzir em direção ao gol, desviando suavemente do marcador mais próximo
+  // 3. Conduzir em direção ao gol
   let steerY = (32.5 - carrier.pos.y) * 0.16;
   let steerX = attackDir * 14;
   if (nearestOpp && nearestOppDist < 9) {
@@ -277,6 +372,7 @@ function chooseCarrierAction(
   }
   return {
     type: 'CARRY',
+    ruleHint: dribbleRule ? 'Partindo 1×1' : null,
     target: {
       x: clamp(carrier.pos.x + steerX, 6, PITCH_WIDTH - 6),
       y: clamp(carrier.pos.y + steerY, 6, PITCH_HEIGHT - 6),
@@ -324,8 +420,12 @@ export function stepSandboxMatch(
   let players = prev.players.map((p) => ({
     ...p,
     pos: { ...p.pos },
+    tacticalHomePos: { ...p.tacticalHomePos },
     vel: { ...p.vel },
     memoryCooldown: Math.max(0, p.memoryCooldown - dt),
+    holdForTargetTimer:
+      prev.ball.carrierId === p.id ? p.holdForTargetTimer : 0,
+    activeRuleHint: prev.ball.carrierId === p.id ? p.activeRuleHint : null,
     feedbackBadge:
       p.feedbackBadge && p.feedbackBadge.timer - dt > 0
         ? { ...p.feedbackBadge, timer: p.feedbackBadge.timer - dt }
@@ -346,10 +446,8 @@ export function stepSandboxMatch(
     trail: prev.ball.trail.slice(-8),
   };
 
-  // Durante comemoração de gol ou reinício rápido
   if (restartTimer > 0) {
     if (prev.restartTimer > 0 && restartTimer <= 0 && !finished) {
-      // Finalizou espera: retoma jogo no centro ou de quem reinicia
       if (ball.pos.x <= 0.5 || ball.pos.x >= PITCH_WIDTH - 0.5) {
         const kickoffSide: TeamSide = goalBanner
           ? goalBanner.side === 'HOME'
@@ -392,7 +490,6 @@ export function stepSandboxMatch(
     };
   }
 
-  // Checar encerramento
   if (finished) {
     return {
       ...prev,
@@ -423,24 +520,136 @@ export function stepSandboxMatch(
     ball,
   };
 
-  // Disparar instruções aprendidas pela memória em jogadas parecidas (somente HOME)
+  const currentPhase = possession === 'HOME' ? 'ATTACK' : 'DEFENSE';
+  const gkExposedNow = isGkExposed1v1(intermediateState);
+  const carrier = ball.carrierId ? players.find((p) => p.id === ball.carrierId) ?? null : null;
+
+  // Gerenciar memória estrutural e regras situacionais (HOME)
   for (const player of players) {
     if (player.side !== 'HOME') continue;
-    if (player.activeOrder && player.activeOrder.durationRemaining <= 0) {
-      player.activeOrder = null;
+
+    // Expirar ordem ou cancelar imediatamente se a fase/estrutura mudou (ex: GK deixou de estar 1x1)
+    if (player.activeOrder) {
+      if (player.activeOrder.durationRemaining <= 0) {
+        player.activeOrder = null;
+      } else if (player.activeOrder.fromMemory && player.activeOrder.phase !== currentPhase) {
+        player.activeOrder = null;
+      } else if (
+        player.activeOrder.fromMemory &&
+        player.activeOrder.situationTag === 'GK_EXPOSED_1V1' &&
+        !gkExposedNow
+      ) {
+        player.activeOrder = null;
+      } else if (player.activeOrder.targetMode === 'DYNAMIC_COVER_CARRIER') {
+        player.activeOrder.target = resolveDynamicOrderTarget(
+          'DYNAMIC_COVER_CARRIER',
+          player.activeOrder.target,
+          player.activeOrder.relativeOffset ?? { x: 0, y: 0 },
+          player,
+          intermediateState
+        );
+        player.activeRuleHint = 'Cobrindo GK';
+      }
     }
-    if (!player.activeOrder && player.memoryCooldown <= 0 && ball.carrierId !== player.id) {
-      const triggered = findTriggeredInstruction(player, intermediateState);
-      if (triggered) {
-        player.activeOrder = triggered;
-        player.memoryCooldown = 5.8;
+
+    // Regras situacionais sem a bola (COVER_GK, RUN_IN_BEHIND, DROP_TO_RECEIVE)
+    if (!player.activeOrder && ball.carrierId !== player.id) {
+      const coverRule = getActiveSituationalRule(player, 'COVER_GK');
+      if (coverRule && gkExposedNow) {
+        const dynTarget = resolveDynamicOrderTarget(
+          'DYNAMIC_COVER_CARRIER',
+          player.pos,
+          { x: 0, y: 0 },
+          player,
+          intermediateState
+        );
+        player.activeOrder = {
+          instructionId: coverRule.id,
+          intent: 'COVER_GK',
+          phase: 'DEFENSE',
+          targetMode: 'DYNAMIC_COVER_CARRIER',
+          situationTag: 'GK_EXPOSED_1V1',
+          origin: { ...player.pos },
+          target: dynTarget,
+          delayRemaining: coverRule.status === 'PARTIAL' ? 0.35 : 0,
+          durationRemaining: 3.5,
+          fromMemory: true,
+          status: coverRule.status,
+        };
+        player.activeRuleHint = 'Cobrindo GK';
+      } else if (player.memoryCooldown <= 0) {
+        const runRule = getActiveSituationalRule(player, 'RUN_IN_BEHIND');
+        const dropRule = getActiveSituationalRule(player, 'DROP_TO_RECEIVE');
+
+        if (
+          runRule &&
+          possession === 'HOME' &&
+          (!runRule.targetPlayerNumber || carrier?.number === runRule.targetPlayerNumber) &&
+          player.pos.x < 78
+        ) {
+          const runTarget: Vec2 = {
+            x: clamp(player.pos.x + 22, 56, 86),
+            y: clamp(player.pos.y + (32.5 - player.pos.y) * 0.45, 14, 51),
+          };
+          player.activeOrder = {
+            instructionId: runRule.id,
+            intent: 'RUN_CHANNEL',
+            phase: 'ATTACK',
+            targetMode: 'BLENDED_TARGET',
+            situationTag: 'ATTACK_CHANNEL_BEHIND_LINE',
+            origin: { ...player.pos },
+            target: runTarget,
+            delayRemaining: runRule.status === 'PARTIAL' ? 0.35 : 0,
+            durationRemaining: 3.8,
+            fromMemory: true,
+            status: runRule.status,
+          };
+          player.memoryCooldown = 5.2;
+          player.activeRuleHint = 'Facão';
+        } else if (
+          dropRule &&
+          possession === 'HOME' &&
+          carrier &&
+          dist(player.pos, carrier.pos) > 8 &&
+          dist(player.pos, carrier.pos) < 30
+        ) {
+          const dir = normalize({
+            x: carrier.pos.x - player.pos.x,
+            y: carrier.pos.y - player.pos.y,
+          });
+          player.activeOrder = {
+            instructionId: dropRule.id,
+            intent: 'DROP_SHORT',
+            phase: 'ATTACK',
+            targetMode: 'RELATIVE_TO_BALL',
+            situationTag: 'SUPPORT_CARRIER_SHORT',
+            origin: { ...player.pos },
+            target: {
+              x: clamp(carrier.pos.x - dir.x * 7, 10, 90),
+              y: clamp(carrier.pos.y - dir.y * 7, 8, 57),
+            },
+            delayRemaining: dropRule.status === 'PARTIAL' ? 0.35 : 0,
+            durationRemaining: 2.8,
+            fromMemory: true,
+            status: dropRule.status,
+          };
+          player.memoryCooldown = 5.0;
+          player.activeRuleHint = 'Aproximando';
+        } else {
+          // Memória contextual dos arrastos manuais
+          const triggered = findTriggeredInstruction(player, intermediateState);
+          if (triggered) {
+            player.activeOrder = triggered;
+            player.memoryCooldown = 5.6;
+            if (triggered.intent === 'COVER_GK') {
+              player.activeRuleHint = 'Cobrindo GK';
+            }
+          }
+        }
       }
     }
   }
 
-  const carrier = ball.carrierId ? players.find((p) => p.id === ball.carrierId) ?? null : null;
-
-  // Escolher qual defensor mais próximo pressiona o portador da bola
   const defendingSide: TeamSide = possession === 'HOME' ? 'AWAY' : 'HOME';
   const defOutfield = players.filter((p) => p.side === defendingSide && p.role !== 'GK');
   let primaryPresserId: string | null = null;
@@ -453,7 +662,6 @@ export function stepSandboxMatch(
     }
   }
 
-  // Escolher jogador mais próximo para buscar bola solta ou passe
   const homeChaser = players
     .filter((p) => p.side === 'HOME' && p.role !== 'GK')
     .sort((a, b) => dist(a.pos, ball.pos) - dist(b.pos, ball.pos))[0];
@@ -469,6 +677,9 @@ export function stepSandboxMatch(
     let desired: Vec2 = computeBaseAnchor(player, ball.pos, possession);
     let speedFactor = 0.85;
 
+    const holdLineRule = isHome ? getActiveSituationalRule(player, 'HOLD_DEFENSIVE_LINE') : null;
+    const pressRule = isHome ? getActiveSituationalRule(player, 'PRESS_BALL_CARRIER') : null;
+
     if (player.role === 'GK') {
       const gkX = isHome ? 3.8 : PITCH_WIDTH - 3.8;
       const gkY = clamp(32.5 + (ball.pos.y - 32.5) * 0.34, GOAL_TOP_Y - 1, GOAL_BOTTOM_Y + 1);
@@ -476,11 +687,11 @@ export function stepSandboxMatch(
       speedFactor = 0.95;
     } else if (isCarrier) {
       const dir = isHome ? 1 : -1;
+      const isHolding = isHome && player.holdForTargetTimer > 0 && player.activeRuleHint?.startsWith('Segurando');
       desired = {
-        x: clamp(player.pos.x + dir * 10, 6, PITCH_WIDTH - 6),
+        x: clamp(player.pos.x + dir * (isHolding ? 3.5 : 10), 6, PITCH_WIDTH - 6),
         y: clamp(player.pos.y + (32.5 - player.pos.y) * 0.25, 6, PITCH_HEIGHT - 6),
       };
-      // Desviar de zagueiro diretamente à frente
       const closestOpp = players
         .filter((p) => p.side !== player.side && p.role !== 'GK')
         .sort((a, b) => dist(a.pos, player.pos) - dist(b.pos, player.pos))[0];
@@ -491,7 +702,7 @@ export function stepSandboxMatch(
           PITCH_HEIGHT - 5
         );
       }
-      speedFactor = 0.82;
+      speedFactor = isHolding ? 0.45 : 0.82;
     } else if (ball.mode === 'IN_FLIGHT' && ball.passTargetId === player.id) {
       desired = {
         x: clamp(ball.pos.x + ball.vel.x * 0.22, 3, PITCH_WIDTH - 3),
@@ -503,16 +714,24 @@ export function stepSandboxMatch(
       speedFactor = 1.02;
     } else if (player.activeOrder && player.activeOrder.delayRemaining <= 0) {
       desired = { ...player.activeOrder.target };
-      // Corrida aprendida/facão ganha explosão extra
       speedFactor = player.activeOrder.status === 'LEARNED' ? 1.12 : 0.92;
-      if (dist(player.pos, player.activeOrder.target) < 2.2) {
-        player.activeOrder = { ...player.activeOrder, durationRemaining: Math.min(player.activeOrder.durationRemaining, 0.8) };
+      if (
+        player.activeOrder.targetMode !== 'DYNAMIC_COVER_CARRIER' &&
+        dist(player.pos, player.activeOrder.target) < 2.2
+      ) {
+        player.activeOrder = {
+          ...player.activeOrder,
+          durationRemaining: Math.min(player.activeOrder.durationRemaining, 0.8),
+        };
       }
+    } else if (pressRule && possession === 'AWAY' && dist(player.pos, ball.pos) < 28) {
+      desired = { ...ball.pos };
+      speedFactor = pressRule.status === 'LEARNED' ? 1.08 : 0.94;
+      player.activeRuleHint = 'Pressionando';
     } else if (player.side === defendingSide && player.id === primaryPresserId) {
       desired = { ...ball.pos };
       speedFactor = 0.96;
-    } else if (player.side === defendingSide && player.role.includes('CB')) {
-      // Zagueiros recuam levemente quando ameaçados por facão, mas com delay natural
+    } else if (player.side === defendingSide && (player.role.includes('CB') || player.role === 'ZAG')) {
       const dangerRunner = players.find(
         (p) =>
           p.side !== player.side &&
@@ -528,10 +747,14 @@ export function stepSandboxMatch(
       }
     }
 
+    // Regra situacional "Não sobe / segura atrás"
+    if (holdLineRule && possession === 'HOME' && !isCarrier) {
+      desired.x = Math.min(desired.x, player.tacticalHomePos.x + 5);
+    }
+
     const toTarget = { x: desired.x - player.pos.x, y: desired.y - player.pos.y };
     const distance = Math.hypot(toTarget.x, toTarget.y);
 
-    // Separação suave entre companheiros para evitar botões empilhados
     let sepX = 0;
     let sepY = 0;
     for (const other of players) {
@@ -575,7 +798,6 @@ export function stepSandboxMatch(
     ball.vel = { ...carrier.vel };
     ball.trail = [];
 
-    // Checar desarme / dividida
     if (tackleCooldown <= 0) {
       const tackler = players.find(
         (p) => p.side !== carrier.side && dist(p.pos, carrier.pos) < PLAYER_RADIUS * 2.05
@@ -587,6 +809,8 @@ export function stepSandboxMatch(
           possession = tackler.side;
           ball.carrierId = tackler.id;
           ball.lastTouchSide = tackler.side;
+          carrier.holdForTargetTimer = 0;
+          carrier.activeRuleHint = null;
           tackleCooldown = 0.65;
           decisionTimer = 0.22;
           lastEvent = { type: 'STEAL', side: tackler.side, timer: 0.7 };
@@ -596,10 +820,16 @@ export function stepSandboxMatch(
       }
     }
 
-    // Decisão periódica de passe/chute
     if (ball.mode === 'CARRIED' && ball.carrierId === carrier.id && decisionTimer <= 0) {
       decisionTimer = 0.24;
       const action = chooseCarrierAction(carrier, { ...intermediateState, players, ball, possession }, rng);
+      carrier.activeRuleHint = action.ruleHint ?? null;
+
+      if (action.type === 'CARRY' && action.holdForTarget) {
+        carrier.holdForTargetTimer += 0.24;
+      } else {
+        carrier.holdForTargetTimer = 0;
+      }
 
       if (action.type === 'SHOOT' && action.target && action.speed) {
         const dir = normalize({
@@ -632,12 +862,10 @@ export function stepSandboxMatch(
       }
     }
   } else {
-    // Bola livre ou em voo
     ball.trail.push({ ...ball.pos });
     ball.pos.x += ball.vel.x * dt;
     ball.pos.y += ball.vel.y * dt;
 
-    // Atrito do gramado
     const drag = ball.isShot ? 0.55 : 1.15;
     const damp = Math.max(0, 1 - drag * dt);
     ball.vel.x *= damp;
@@ -648,7 +876,6 @@ export function stepSandboxMatch(
       ball.isShot = false;
     }
 
-    // Checar gol nas duas metas
     const inGoalMouth = ball.pos.y >= GOAL_TOP_Y && ball.pos.y <= GOAL_BOTTOM_Y;
     if (ball.pos.x >= PITCH_WIDTH && inGoalMouth) {
       homeScore += 1;
@@ -672,10 +899,8 @@ export function stepSandboxMatch(
       ball.pos.x < 0.5 ||
       ball.pos.x > PITCH_WIDTH - 0.5
     ) {
-      // Reinício rápido (lateral / tiro de meta) para manter ritmo de 2 minutos
       const restartSide: TeamSide = ball.lastTouchSide === 'HOME' ? 'AWAY' : 'HOME';
       if (ball.pos.x < 0.5 || ball.pos.x > PITCH_WIDTH - 0.5) {
-        // Tiro de meta com o goleiro
         const gkSide: TeamSide = ball.pos.x < 0.5 ? 'HOME' : 'AWAY';
         const gk = players.find((p) => p.side === gkSide && p.role === 'GK')!;
         possession = gkSide;
@@ -688,7 +913,6 @@ export function stepSandboxMatch(
         ball.vel = { x: 0, y: 0 };
         decisionTimer = 0.25;
       } else {
-        // Lateral rápido para o jogador mais próximo do time oposto
         const clampedY = clamp(ball.pos.y, 4, PITCH_HEIGHT - 4);
         const clampedX = clamp(ball.pos.x, 8, PITCH_WIDTH - 8);
         const taker = players
@@ -708,13 +932,11 @@ export function stepSandboxMatch(
         }
       }
     } else {
-      // Checar recepção, defesa do goleiro ou interceptação
       for (const p of players) {
         const catchRadius = p.role === 'GK' ? PLAYER_RADIUS + 1.15 : PLAYER_RADIUS + 0.55;
         const d = dist(p.pos, ball.pos);
         if (d > catchRadius) continue;
 
-        // Evita o próprio passador recolar instantaneamente na bola
         if (ball.mode === 'IN_FLIGHT' && p.side === ball.lastTouchSide && ball.passTargetId !== p.id && tackleCooldown > 0.1) {
           continue;
         }
@@ -735,7 +957,6 @@ export function stepSandboxMatch(
               break;
             }
           } else if (rng() < 0.22) {
-            // Bloqueio parcial de zagueiro
             ball.vel.x *= -0.35;
             ball.vel.y += (rng() - 0.5) * 10;
             ball.isShot = false;
@@ -747,7 +968,6 @@ export function stepSandboxMatch(
           continue;
         }
 
-        // Recepção ou interceptação
         possession = p.side;
         ball.mode = 'CARRIED';
         ball.carrierId = p.id;
