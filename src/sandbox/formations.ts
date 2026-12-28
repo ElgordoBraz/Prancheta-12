@@ -1,3 +1,4 @@
+import { computePlayerOverall } from './teams';
 import { FormationId, PITCH_MID_Y, SandboxMatchState, Vec2 } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -13,7 +14,8 @@ export const FORMATION_LIST: FormationId[] = [
   '4-1-4-1',
 ];
 
-// Coordenadas em escala real FIFA (105m x 68m, centro em 52.5 x 34)
+const SLOT_ORDER = [1, 2, 3, 4, 6, 5, 8, 10, 7, 9, 11];
+
 export const FORMATION_PRESETS: Record<
   FormationId,
   Record<number, { pos: Vec2; role: string }>
@@ -132,14 +134,20 @@ export function applyFormationPreset(
   formationId: FormationId
 ): SandboxMatchState {
   const preset = FORMATION_PRESETS[formationId];
+  let homeIdx = 0;
+
   const players = state.players.map((p) => {
     if (p.side !== 'HOME') return p;
-    const slot = preset[p.number];
+    const fallbackNum = SLOT_ORDER[homeIdx] ?? p.number;
+    homeIdx += 1;
+    const slot =
+      p.role === 'GK' ? preset[1] : preset[p.number] ?? preset[fallbackNum];
     if (!slot) return p;
     const nextHomePos = { ...slot.pos };
     return {
       ...p,
       role: slot.role,
+      overall: computePlayerOverall(slot.role, p.attributes),
       tacticalHomePos: nextHomePos,
       customPositioned: formationId !== '4-2-3-1',
       pos: !state.hasStarted ? { ...nextHomePos } : p.pos,
@@ -152,8 +160,8 @@ export function applyFormationPreset(
   let ball = state.ball;
   if (!state.hasStarted) {
     const carrier =
-      players.find((p) => p.side === 'HOME' && p.number === 10) ??
-      players.find((p) => p.side === 'HOME' && p.number === 9)!;
+      players.find((p) => p.side === 'HOME' && ['MEI', 'MC', 'SA'].includes(p.role)) ??
+      players.find((p) => p.side === 'HOME' && p.role !== 'GK')!;
     ball = {
       ...ball,
       carrierId: carrier.id,
@@ -174,8 +182,6 @@ export function movePlayerFormationPos(
   playerNumber: number,
   rawPos: Vec2
 ): SandboxMatchState {
-  if (playerNumber === 1) return state;
-
   const clamped: Vec2 = {
     x: clamp(rawPos.x, 14, 82),
     y: clamp(rawPos.y, 6, 62),
@@ -184,7 +190,7 @@ export function movePlayerFormationPos(
 
   let ball = state.ball;
   const players = state.players.map((p) => {
-    if (p.side !== 'HOME' || p.number !== playerNumber) return p;
+    if (p.side !== 'HOME' || p.number !== playerNumber || p.role === 'GK') return p;
     const moveLive = !state.hasStarted;
     if (moveLive && state.ball.carrierId === p.id) {
       ball = {
@@ -196,6 +202,7 @@ export function movePlayerFormationPos(
       ...p,
       tacticalHomePos: clamped,
       role: nextRole,
+      overall: computePlayerOverall(nextRole, p.attributes),
       customPositioned: true,
       pos: moveLive ? { ...clamped } : p.pos,
       vel: moveLive ? { x: 0, y: 0 } : p.vel,

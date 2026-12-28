@@ -90,7 +90,7 @@ export interface TacticalSituationSnapshot {
 
 export interface TacticalCommand {
   id: string;
-  playerNumber: number; // 1..11
+  playerNumber: number; // 1..19
   phase: TacticalPhase;
   ballContext: BallZoneBucket;
   intent: TacticalIntentKind;
@@ -187,20 +187,27 @@ export interface SandboxPlayerAttributes {
   passing: number;    // 0..100
   shooting: number;   // 0..100
   defending: number;  // 0..100
-  tacticalIQ: number; // 0..100 — controla compreensão e repetição
+  aggression: number; // 0..100 — chance de falta / cartão nas divididas
+  freeKick: number;   // 0..100 — qualidade em faltas e pênaltis
+  tacticalIQ: number; // 0..100 — compreensão, repetição e linha de impedimento
 }
 
 export interface SandboxPlayer {
   id: string;
+  name: string;
+  shortName: string;
+  overall: number;
   side: TeamSide;
-  number: number; // 1..11
+  number: number; // 1..19 (suporta reservas com camisa própria)
   role: string;
   pos: Vec2;
-  tacticalHomePos: Vec2; // Posição-base editável estilo PES
+  tacticalHomePos: Vec2;
   customPositioned: boolean;
   vel: Vec2;
   facing: number; // radianos
   attributes: SandboxPlayerAttributes;
+  yellowCards: number;
+  sentOff: boolean;
   learnedInstructions: LearnedInstruction[];
   situationalRules: SituationalRule[];
   activeOrder: ActiveOrder | null;
@@ -221,10 +228,35 @@ export interface BallState {
   lastTouchSide: TeamSide;
   isShot: boolean;
   trail: Vec2[];
+  offsideFlagged: boolean;
+  offsideTargetId: string | null;
+  offsideLineX: number | null;
+  offsideSpot: Vec2 | null;
+}
+
+export type PendingRestart =
+  | { kind: 'KICKOFF'; side: TeamSide }
+  | { kind: 'OFFSIDE_FK'; side: TeamSide; spot: Vec2 }
+  | {
+      kind: 'FREE_KICK';
+      side: TeamSide;
+      spot: Vec2;
+      takerId: string;
+      isDirectShot: boolean;
+      wallSpots: Vec2[];
+    }
+  | { kind: 'PENALTY'; side: TeamSide; spot: Vec2; takerId: string };
+
+export interface MatchEventBanner {
+  kind: 'GOAL' | 'OFFSIDE' | 'FOUL' | 'PENALTY' | 'CARD';
+  title: string;
+  subtitle: string;
+  side: TeamSide;
+  timer: number;
 }
 
 export interface MatchEventPulse {
-  type: 'GOAL' | 'SAVE' | 'SHOT' | 'STEAL' | 'PASS';
+  type: 'GOAL' | 'SAVE' | 'SHOT' | 'STEAL' | 'PASS' | 'WHISTLE' | 'FOUL' | 'CARD';
   side: TeamSide;
   timer: number;
   label?: string;
@@ -237,6 +269,12 @@ export interface SandboxStats {
   awayPossessionSec: number;
   commandsGiven: number;
   patternsLearned: number;
+  homeFouls: number;
+  awayFouls: number;
+  homeOffsides: number;
+  awayOffsides: number;
+  homeCards: number;
+  awayCards: number;
 }
 
 export interface SandboxMatchState {
@@ -252,16 +290,23 @@ export interface SandboxMatchState {
   homeScore: number;
   awayScore: number;
   players: SandboxPlayer[];
+  bench: SandboxPlayer[];
+  subsUsed: number;
+  maxSubs: number;
+  freeKickTakerNumber: number;
   ball: BallState;
   decisionTimer: number;
   tackleCooldown: number;
   restartTimer: number;
+  pendingRestart: PendingRestart | null;
   goalBanner: { side: TeamSide; timer: number } | null;
+  eventBanner: MatchEventBanner | null;
+  offsideLineVisual: { x: number; timer: number } | null;
+  wallSpots: Vec2[];
   lastEvent: MatchEventPulse | null;
   stats: SandboxStats;
 }
 
-// Contrato reservado para plugar IA local ou Web Speech API
 export interface VoiceCommandAdapter {
   parseTranscript(transcript: string, state: SandboxMatchState): TacticalCommand | null;
 }

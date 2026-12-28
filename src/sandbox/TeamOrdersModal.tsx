@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Mic, MicOff, Sparkles, Trash2, Users, X } from 'lucide-react';
 import {
-  parseTeamOrderFromText,
+  parseMultiTeamOrdersFromText,
   TEAM_ORDER_CATALOG,
   TEAM_ORDER_GROUPS,
   TEAM_ORDER_LIST,
@@ -12,7 +12,7 @@ import { useContinuousSpeech } from './useContinuousSpeech';
 export interface TeamOrdersModalProps {
   activeOrders: ActiveTeamOrder[];
   onToggleOrder: (orderId: TeamOrderId) => void;
-  onApplyOrder: (orderId: TeamOrderId) => void;
+  onApplyOrders: (orderIds: TeamOrderId[]) => void;
   onClearAll: () => void;
   onClose: () => void;
 }
@@ -20,7 +20,7 @@ export interface TeamOrdersModalProps {
 export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
   activeOrders,
   onToggleOrder,
-  onApplyOrder,
+  onApplyOrders,
   onClearAll,
   onClose,
 }) => {
@@ -30,21 +30,22 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
   const speech = useContinuousSpeech({
     onFinalTranscript: (text) => {
       setInputText(text);
-      const parsed = parseTeamOrderFromText(text);
+      const parsed = parseMultiTeamOrdersFromText(text);
       if (parsed?.type === 'SET') {
-        onApplyOrder(parsed.orderId);
-        setFeedback(`✓ Aplicado: ${TEAM_ORDER_CATALOG[parsed.orderId].label}`);
+        onApplyOrders(parsed.orderIds);
+        const labels = parsed.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ');
+        setFeedback(`✓ Aplicado: ${labels}`);
       } else if (parsed?.type === 'CLEAR_ALL') {
         onClearAll();
         setFeedback('✓ Ordens do time limpas.');
       } else {
-        setFeedback(`Ouvi "${text}" — tente "sobe a marcação", "fecha a casinha" ou "joga aberto".`);
+        setFeedback(`Ouvi "${text}" — tente "sobe a marcação e joga por fora" ou "fecha a casinha".`);
       }
     },
   });
 
   const parsedPreview = useMemo(
-    () => parseTeamOrderFromText(inputText),
+    () => parseMultiTeamOrdersFromText(inputText),
     [inputText]
   );
 
@@ -59,8 +60,9 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
       onClearAll();
       setFeedback('✓ Ordens do time limpas.');
     } else {
-      onApplyOrder(parsedPreview.orderId);
-      setFeedback(`✓ Aplicado: ${TEAM_ORDER_CATALOG[parsedPreview.orderId].label}`);
+      onApplyOrders(parsedPreview.orderIds);
+      const labels = parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ');
+      setFeedback(`✓ Aplicado: ${labels}`);
     }
     setInputText('');
   };
@@ -76,7 +78,6 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
       }}
     >
       <div className="w-full max-w-lg rounded-2xl bg-[#101B16] border border-[#2B4338] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Cabeçalho */}
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#1E3128] bg-[#0B1410]">
           <div className="flex items-center gap-2.5">
             <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300">
@@ -92,7 +93,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                 </span>
               </div>
               <div className="text-[11px] text-[#8FA89C]">
-                Ordens do mesmo grupo se substituem; grupos diferentes combinam entre si.
+                Combine ordens de grupos diferentes ou fale tudo numa frase.
               </div>
             </div>
           </div>
@@ -107,13 +108,11 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
           </button>
         </div>
 
-        {/* Corpo */}
         <div className="p-4 space-y-3.5 overflow-y-auto">
-          {/* Texto livre + Mic contínuo */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="team-order-input" className="text-xs font-semibold text-[#D6E4DC]">
-                Fale ou digite uma ordem coletiva
+                Fale ou digite ordens coletivas
               </label>
               <button
                 type="button"
@@ -143,7 +142,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                     handleApplyText();
                   }
                 }}
-                placeholder='Ex.: "sobe a marcação", "fecha a casinha", "joga aberto"...'
+                placeholder='Ex.: "sobe a marcação e joga por fora"...'
                 className="flex-1 rounded-xl bg-[#09120E] border border-[#243B31] focus:border-emerald-400/70 focus:outline-none px-3 py-2 text-xs text-[#EDF3EF] placeholder:text-[#5B7669]"
               />
               <button
@@ -164,7 +163,7 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
                 <span>
                   {parsedPreview.type === 'CLEAR_ALL'
                     ? 'Limpar todas as ordens coletivas'
-                    : `Time todo → ${TEAM_ORDER_CATALOG[parsedPreview.orderId].label}`}
+                    : `Time todo → ${parsedPreview.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label).join(' + ')}`}
                 </span>
               </div>
             )}
@@ -176,7 +175,6 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
             )}
           </div>
 
-          {/* Grid dos 8 presets agrupados */}
           <div className="space-y-3">
             {TEAM_ORDER_GROUPS.map((grp) => {
               const items = TEAM_ORDER_LIST.filter((o) => o.group === grp.id);
@@ -219,7 +217,6 @@ export const TeamOrdersModal: React.FC<TeamOrdersModalProps> = ({
             })}
           </div>
 
-          {/* Ações finais */}
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1E3128]">
             <button
               type="button"

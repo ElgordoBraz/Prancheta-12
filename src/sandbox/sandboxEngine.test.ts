@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyFormationPreset, movePlayerFormationPos } from './formations';
-import { createSandboxMatch, stepSandboxMatch } from './matchSimulation';
+import {
+  computeOffsideLineX,
+  createSandboxMatch,
+  makeSandboxSubstitution,
+  stepSandboxMatch,
+} from './matchSimulation';
 import { parseSituationalInstruction } from './situationalParser';
 import {
   applySituationalRule,
@@ -14,7 +19,9 @@ import {
 import {
   applyTeamOrder,
   parseLiveVoiceCommand,
+  parseMultiTeamOrdersFromText,
   parseTeamOrderFromText,
+  parseVoiceConfirmation,
 } from './teamOrders';
 import { computeBaseAnchor } from './teams';
 import {
@@ -24,6 +31,7 @@ import {
   PITCH_WIDTH,
   PLAYER_RADIUS,
   SANDBOX_MATCH_DURATION_SEC,
+  SandboxMatchState,
 } from './types';
 
 function makeRng(seedStart = 1234) {
@@ -456,9 +464,9 @@ test('unified live voice router distinguishes player rules from team orders', ()
   }
 
   const teamPress = parseLiveVoiceCommand('sobe a linha todo mundo', state);
-  assert.equal(teamPress.kind, 'TEAM_ORDER');
-  if (teamPress.kind === 'TEAM_ORDER') {
-    assert.equal(teamPress.orderId, 'HIGH_PRESS');
+  assert.equal(teamPress.kind, 'TEAM_ORDERS');
+  if (teamPress.kind === 'TEAM_ORDERS') {
+    assert.ok(teamPress.orderIds.includes('HIGH_PRESS'));
   }
 });
 
@@ -497,4 +505,290 @@ test('HIGH_PRESS vs LOW_BLOCK and WIDE_PLAY vs COMPACT_CENTER measurably move an
     Math.abs(wideAnchor.y - PITCH_MID_Y) > Math.abs(compactAnchor.y - PITCH_MID_Y) + 8,
     `Expected WIDE_PLAY wider than COMPACT_CENTER, got y=${wideAnchor.y} vs ${compactAnchor.y}`
   );
+});
+
+test('goal scoring resets to center kickoff once without repeating goals (12-0 regression)', () => {
+  const rng = makeRng(21);
+  let state: SandboxMatchState = {
+    ...createSandboxMatch(),
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    players: createSandboxMatch().players.map((p) =>
+      p.side === 'AWAY' && p.role === 'GK' ? { ...p, pos: { x: 100.5, y: 55 } } : p
+    ),
+    ball: {
+      ...createSandboxMatch().ball,
+      pos: { x: 103.5, y: PITCH_MID_Y },
+      vel: { x: 32, y: 0 },
+      mode: 'IN_FLIGHT',
+      carrierId: null,
+      passTargetId: null,
+      isShot: true,
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  let sawKickoffReset = false;
+  let sawGoalBanner = false;
+  const dt = 1 / 30;
+  for (let i = 0; i < 120; i++) {
+    const hadPending = state.pendingRestart?.kind === 'KICKOFF';
+    state = stepSandboxMatch(state, dt, rng);
+    if (state.homeScore >= 1 && state.pendingRestart?.kind === 'KICKOFF') {
+      sawGoalBanner = true;
+    }
+    if (hadPending && state.pendingRestart === null) {
+      sawKickoffReset = true;
+      assert.equal(state.ball.mode, 'CARRIED');
+      assert.equal(state.possession, 'AWAY');
+      assert.ok(
+        Math.abs(state.ball.pos.x - 54.25) < 2.0,
+        `Expected ball reset near center (x=54.25), got ${state.ball.pos.x}`
+      );
+    }
+    assert.equal(state.homeScore <= 1, true, `Expected at most 1 goal, got ${state.homeScore} at tick ${i}`);
+  }
+
+  assert.equal(sawGoalBanner, true);
+  assert.equal(sawKickoffReset, true);
+  assert.equal(state.homeScore, 1);
+  assert.equal(state.awayScore, 0);
+  assert.equal(state.pendingRestart, null);
+});
+
+test('FIFA offside flags pass past last defender and awards indirect free kick', () => {
+  const base = createSandboxMatch();
+  const players = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 10) {
+      return {
+        ...p,
+        pos: { x: 65, y: PITCH_MID_Y },
+        vel: { x: 0, y: 0 },
+        attributes: { ...p.attributes, tacticalIQ: 35, passing: 90 },
+      };
+    }
+    if (p.side === 'HOME' && p.number === 9) {
+      return { ...p, pos: { x: 82, y: PITCH_MID_Y }, vel: { x: 0, y: 0 }, attributes: { ...p.attributes, tacticalIQ: 40 } };
+    }
+    if (p.side === 'HOME' && p.role !== 'GK') {
+      return { ...p, pos: { x: 18, y: p.pos.y }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY' && p.role === 'GK') {
+      return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY' && p.number === 3) {
+      return { ...p, pos: { x: 74, y: 20 }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY') {
+      return { ...p, pos: { x: 73, y: p.pos.y > PITCH_MID_Y ? 56 : 12 }, vel: { x: 0, y: 0 } };
+    }
+    return p;
+  });
+
+  const lineX = computeOffsideLineX(players, 'HOME');
+  assert.ok(Math.abs(lineX - 74) < 0.01, `Expected offside line at 74, got ${lineX}`);
+
+  let state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    decisionTimer: 0,
+    tackleCooldown: 1,
+    players,
+    ball: {
+      ...base.ball,
+      pos: { x: 66.2, y: PITCH_MID_Y },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_10',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  const rng = () => 0.5;
+  state = stepSandboxMatch(state, 1 / 30, rng);
+  assert.equal(state.ball.mode, 'IN_FLIGHT');
+  assert.equal(state.ball.passTargetId, 'home_9');
+  assert.equal(state.ball.offsideFlagged, true);
+
+  let triggeredOffside = false;
+  for (let i = 0; i < 60; i++) {
+    state = stepSandboxMatch(state, 1 / 30, rng);
+    if (state.pendingRestart?.kind === 'OFFSIDE_FK') {
+      triggeredOffside = true;
+      assert.equal(state.stats.homeOffsides, 1);
+      assert.ok(state.offsideLineVisual !== null);
+      assert.equal(state.pendingRestart.side, 'AWAY');
+      break;
+    }
+  }
+  assert.equal(triggeredOffside, true, 'Expected offside restart when #9 reaches flagged pass');
+
+  // Avança até o fim da cobrança de tiro livre indireto
+  for (let i = 0; i < 45; i++) {
+    state = stepSandboxMatch(state, 1 / 30, rng);
+    if (state.pendingRestart === null) break;
+  }
+  assert.equal(state.pendingRestart, null);
+  assert.equal(state.possession, 'AWAY');
+});
+
+test('foul outside box creates direct free kick with 3-player wall and best taker shoots', () => {
+  const base = createSandboxMatch();
+  const players = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 9) {
+      return { ...p, pos: { x: 80, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'HOME' && p.number === 10) {
+      return { ...p, pos: { x: 70, y: 30 }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY' && p.number === 3) {
+      return { ...p, pos: { x: 80.9, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY' && p.role === 'GK') {
+      return { ...p, pos: { x: 101, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    }
+    if (p.side === 'AWAY') {
+      return { ...p, pos: { x: 88, y: p.pos.y }, vel: { x: 0, y: 0 } };
+    }
+    return p;
+  });
+
+  let state: SandboxMatchState = {
+    ...base,
+    paused: false,
+    hasStarted: true,
+    possession: 'HOME',
+    decisionTimer: 1,
+    tackleCooldown: 0,
+    players,
+    ball: {
+      ...base.ball,
+      pos: { x: 81.2, y: PITCH_MID_Y },
+      vel: { x: 0, y: 0 },
+      mode: 'CARRIED',
+      carrierId: 'home_9',
+      lastTouchSide: 'HOME',
+    },
+  };
+
+  // rng() === 0 força falta e cartão amarelo
+  state = stepSandboxMatch(state, 1 / 30, () => 0);
+  assert.ok(state.pendingRestart);
+  assert.equal(state.pendingRestart.kind, 'FREE_KICK');
+  if (state.pendingRestart.kind === 'FREE_KICK') {
+    assert.equal(state.pendingRestart.isDirectShot, true);
+    assert.equal(state.pendingRestart.takerId, 'home_10');
+  }
+  assert.equal(state.wallSpots.length, 3);
+  assert.equal(state.stats.awayFouls, 1);
+  assert.equal(state.stats.awayCards, 1);
+
+  for (let i = 0; i < 60; i++) {
+    state = stepSandboxMatch(state, 1 / 30, () => 0.5);
+    if (state.pendingRestart === null) break;
+  }
+  assert.equal(state.pendingRestart, null);
+  assert.equal(state.ball.mode, 'IN_FLIGHT');
+  assert.equal(state.ball.isShot, true);
+  assert.equal(state.stats.homeShots, 1);
+});
+
+test('WIDE_PLAY favors wing pass and triggers byline crossing into the box', () => {
+  const base = applyTeamOrder(createSandboxMatch(), 'WIDE_PLAY');
+  const widePlayers = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 10) return { ...p, pos: { x: 50, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 8) return { ...p, pos: { x: 56, y: 33 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 7) return { ...p, pos: { x: 56, y: 60 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 14, y: p.pos.y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY' && p.role !== 'GK') return { ...p, pos: { x: 94, y: 12 }, vel: { x: 0, y: 0 } };
+    return p;
+  });
+
+  const passState = stepSandboxMatch(
+    {
+      ...base,
+      paused: false,
+      hasStarted: true,
+      possession: 'HOME',
+      decisionTimer: 0,
+      tackleCooldown: 1,
+      players: widePlayers,
+      ball: {
+        ...base.ball,
+        pos: { x: 51.2, y: PITCH_MID_Y },
+        vel: { x: 0, y: 0 },
+        mode: 'CARRIED',
+        carrierId: 'home_10',
+        lastTouchSide: 'HOME',
+      },
+    },
+    1 / 30,
+    () => 0.5
+  );
+  assert.equal(passState.ball.mode, 'IN_FLIGHT');
+  assert.equal(passState.ball.passTargetId, 'home_7');
+
+  const crossPlayers = base.players.map((p) => {
+    if (p.side === 'HOME' && p.number === 7) return { ...p, pos: { x: 86, y: 60 }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.number === 9) return { ...p, pos: { x: 90, y: PITCH_MID_Y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'HOME' && p.role !== 'GK') return { ...p, pos: { x: 35, y: p.pos.y }, vel: { x: 0, y: 0 } };
+    if (p.side === 'AWAY' && p.role !== 'GK') return { ...p, pos: { x: 75, y: 14 }, vel: { x: 0, y: 0 } };
+    return p;
+  });
+
+  const crossState = stepSandboxMatch(
+    {
+      ...base,
+      paused: false,
+      hasStarted: true,
+      possession: 'HOME',
+      decisionTimer: 0,
+      tackleCooldown: 1,
+      players: crossPlayers,
+      ball: {
+        ...base.ball,
+        pos: { x: 87.2, y: 60 },
+        vel: { x: 0, y: 0 },
+        mode: 'CARRIED',
+        carrierId: 'home_7',
+        lastTouchSide: 'HOME',
+      },
+    },
+    1 / 30,
+    () => 0.5
+  );
+  assert.equal(crossState.ball.mode, 'IN_FLIGHT');
+  assert.equal(crossState.ball.passTargetId, 'home_9');
+  assert.equal(crossState.players.find((p) => p.id === 'home_7')!.activeRuleHint, 'Cruzamento');
+});
+
+test('multi-order PT-BR parser and Assistant Coach voice confirmations work', () => {
+  assert.deepEqual(parseMultiTeamOrdersFromText('sobe a marcação e joga por fora'), {
+    type: 'SET',
+    orderIds: ['HIGH_PRESS', 'WIDE_PLAY'],
+  });
+  assert.equal(parseVoiceConfirmation('sim, manda ver'), 'CONFIRM');
+  assert.equal(parseVoiceConfirmation('não, cancela'), 'CANCEL');
+  assert.equal(parseVoiceConfirmation('precisamos acertar a saída de bola pela esquerda agora'), null);
+});
+
+test('makeSandboxSubstitution swaps bench specialist into starter slot cleanly', () => {
+  const base = createSandboxMatch();
+  const starter11 = base.players.find((p) => p.side === 'HOME' && p.number === 11)!;
+  const bench15 = base.bench.find((p) => p.number === 15)!;
+  assert.equal(bench15.attributes.freeKick, 95);
+
+  const subbed = makeSandboxSubstitution(base, starter11.id, bench15.id);
+  const newStarter = subbed.players.find((p) => p.side === 'HOME' && p.number === 15)!;
+  assert.ok(newStarter);
+  assert.equal(newStarter.attributes.freeKick, 95);
+  assert.deepEqual(newStarter.tacticalHomePos, starter11.tacticalHomePos);
+  assert.equal(subbed.bench.some((b) => b.number === 15), false);
+  assert.equal(subbed.bench.some((b) => b.number === 11), false);
+  assert.equal(subbed.players.some((p) => p.side === 'HOME' && p.number === 11), false);
+  assert.equal(subbed.bench.length, base.bench.length - 1);
+  assert.equal(subbed.subsUsed, 1);
 });

@@ -79,9 +79,8 @@ export function inferCommandFromDrag(
   playerNumber: number,
   rawTargetPoint: Vec2
 ): TacticalCommand | null {
-  if (playerNumber === 1) return null; // Goleiro não recebe instrução de arrasto na V1
   const player = state.players.find((p) => p.side === 'HOME' && p.number === playerNumber);
-  if (!player) return null;
+  if (!player || player.role === 'GK' || player.sentOff) return null;
 
   const targetPoint: Vec2 = {
     x: clamp(rawTargetPoint.x, 2, PITCH_WIDTH - 2),
@@ -298,7 +297,7 @@ export function applyTacticalCommand(
   const idx = state.players.findIndex(
     (p) => p.side === 'HOME' && p.number === command.playerNumber
   );
-  if (idx < 0 || command.playerNumber === 1) {
+  if (idx < 0 || state.players[idx].role === 'GK' || state.players[idx].sentOff) {
     return { state, outcome: 'IGNORED', comprehension: 0 };
   }
 
@@ -353,7 +352,7 @@ export function applySituationalRule(
   const idx = state.players.findIndex(
     (p) => p.side === 'HOME' && p.number === playerNumber
   );
-  if (idx < 0 || playerNumber === 1) {
+  if (idx < 0 || state.players[idx].role === 'GK' || state.players[idx].sentOff) {
     return { state, outcome: 'IGNORED', comprehension: 0 };
   }
 
@@ -488,7 +487,7 @@ export function findTriggeredInstruction(
   player: SandboxPlayer,
   state: SandboxMatchState
 ): ActiveOrder | null {
-  if (player.side !== 'HOME' || player.number === 1) return null;
+  if (player.side !== 'HOME' || player.role === 'GK' || player.sentOff) return null;
   if (player.activeOrder || player.memoryCooldown > 0) return null;
   if (state.ball.carrierId === player.id) return null;
   if (player.learnedInstructions.length === 0) return null;

@@ -33,6 +33,7 @@ export interface DragPreview {
 
 export interface RenderOptions {
   showTacticalIQ: boolean;
+  showShortNames?: boolean;
   hoveredPlayerNumber: number | null;
   selectedPlayerNumber: number | null;
   dragPreview: DragPreview | null;
@@ -42,7 +43,6 @@ export interface RenderOptions {
 }
 
 export function computePitchTransform(canvasW: number, canvasH: number): PitchTransform {
-  // Margens mínimas para maximizar a área real do gramado na tela
   const padX = Math.max(12, canvasW * 0.016);
   const padY = Math.max(8, canvasH * 0.018);
   const availW = Math.max(105, canvasW - padX * 2);
@@ -86,13 +86,12 @@ export function findHomePlayerAtPoint(
   canvasPoint: Vec2,
   t: PitchTransform
 ): SandboxPlayer | null {
-  // Área de toque generosa mesmo com botões menores em escala real
   const hitRadius = Math.max(PLAYER_RADIUS * t.unitScale * 1.9, 19);
   let best: SandboxPlayer | null = null;
   let bestDist = hitRadius;
 
   for (const player of players) {
-    if (player.side !== 'HOME') continue;
+    if (player.side !== 'HOME' || player.sentOff) continue;
     const cp = pitchToCanvas(player.pos, t);
     const d = Math.hypot(cp.x - canvasPoint.x, cp.y - canvasPoint.y);
     if (d <= bestDist) {
@@ -159,7 +158,8 @@ function drawPillLabel(
   y: number,
   bgColor: string,
   textColor: string,
-  borderColor?: string
+  borderColor?: string,
+  clampBounds?: { width: number; height: number }
 ) {
   ctx.save();
   ctx.font = '600 9.5px "Plus Jakarta Sans", system-ui, sans-serif';
@@ -167,8 +167,15 @@ function drawPillLabel(
   const padX = 5.5;
   const w = metrics.width + padX * 2;
   const h = 15.5;
-  const rx = x - w / 2;
-  const ry = y - h / 2;
+  let rx = x - w / 2;
+  let ry = y - h / 2;
+  if (clampBounds) {
+    const margin = 4;
+    rx = Math.max(margin, Math.min(clampBounds.width - w - margin, rx));
+    ry = Math.max(margin, Math.min(clampBounds.height - h - margin, ry));
+  }
+  const cx = rx + w / 2;
+  const cy = ry + h / 2;
 
   ctx.beginPath();
   ctx.roundRect(rx, ry, w, h, 999);
@@ -183,7 +190,7 @@ function drawPillLabel(
   ctx.fillStyle = textColor;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, x, y + 0.5);
+  ctx.fillText(text, cx, cy + 0.5);
   ctx.restore();
 }
 
@@ -225,7 +232,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.fillStyle = vig;
   ctx.fillRect(offsetX, offsetY, width, height);
 
-  // Corredores (half-spaces) proporcionais a 68m
   ctx.strokeStyle = 'rgba(237, 243, 239, 0.06)';
   ctx.lineWidth = 1;
   ctx.setLineDash([6, 8]);
@@ -238,7 +244,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.setLineDash([]);
   ctx.restore();
 
-  // Linhas oficiais FIFA (105m x 68m)
   ctx.save();
   ctx.strokeStyle = 'rgba(237, 243, 239, 0.42)';
   ctx.lineWidth = Math.max(1.25, t.unitScale * 0.16);
@@ -285,7 +290,6 @@ function drawPitchMarkings(ctx: CanvasRenderingContext2D, t: PitchTransform) {
   ctx.arc(offsetX + width - penSpotOffset, offsetY + height / 2, 9.15 * t.unitScale, Math.PI - 0.64, Math.PI + 0.64);
   ctx.stroke();
 
-  // Gols (7.32m exatos)
   const goalDepth = Math.max(8, 2.4 * scaleX);
   const gTop = offsetY + GOAL_TOP_Y * scaleY;
   const gH = (GOAL_BOTTOM_Y - GOAL_TOP_Y) * scaleY;
@@ -336,8 +340,36 @@ export function renderPitch(
   drawPitchMarkings(ctx, t);
 
   const pulse = 0.5 + 0.5 * Math.sin(opts.nowMs / 240);
-  // Botões menores, limpos e proporcionais à escala FIFA 105x68 (~20-22px de diâmetro)
   const btnRadius = Math.max(8.5, Math.min(12.5, PLAYER_RADIUS * t.unitScale * 1.05));
+
+  // Linha de impedimento visual (tracejada amarela)
+  if (state.offsideLineVisual) {
+    const lineX = t.offsetX + state.offsideLineVisual.x * t.scaleX;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(lineX, t.offsetY);
+    ctx.lineTo(lineX, t.offsetY + t.height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    drawPillLabel(ctx, 'IMPEDIMENTO', lineX, t.offsetY + 12, 'rgba(113, 63, 18, 0.94)', '#FEF08A', 'rgba(250, 204, 21, 0.7)', { width: canvasW, height: canvasH });
+    ctx.restore();
+  }
+
+  // Raio visual de 9.15m e marcação da barreira em faltas diretas
+  if (state.pendingRestart?.kind === 'FREE_KICK' && state.pendingRestart.isDirectShot) {
+    const spotC = pitchToCanvas(state.pendingRestart.spot, t);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.25)';
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.arc(spotC.x, spotC.y, 9.15 * t.unitScale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   if (opts.interactionMode === 'FORMATION') {
     const fLeft = t.offsetX + 14 * t.scaleX;
@@ -359,7 +391,7 @@ export function renderPitch(
   // 1) Setas táticas ativas, da memória e enfileiradas na pausa
   if (opts.interactionMode === 'TACTICS') {
     for (const player of state.players) {
-      if (player.side !== 'HOME') continue;
+      if (player.side !== 'HOME' || player.sentOff) continue;
       const pCanvas = pitchToCanvas(player.pos, t);
 
       if (player.activeOrder) {
@@ -415,7 +447,8 @@ export function renderPitch(
           qTarget.y - 14,
           'rgba(8, 51, 68, 0.94)',
           '#CFFAFE',
-          'rgba(103, 232, 249, 0.55)'
+          'rgba(103, 232, 249, 0.55)',
+          { width: canvasW, height: canvasH }
         );
       }
     }
@@ -444,7 +477,8 @@ export function renderPitch(
           toC.y - 16,
           'rgba(17, 24, 39, 0.94)',
           '#FEF3C7',
-          'rgba(253, 230, 138, 0.6)'
+          'rgba(253, 230, 138, 0.6)',
+          { width: canvasW, height: canvasH }
         );
       }
     }
@@ -466,8 +500,9 @@ export function renderPitch(
     }
   }
 
-  // 3) Botões (11 vs 11, escala limpa estilo FM 2D)
+  // 3) Botões ativos (ignora expulsos)
   for (const player of state.players) {
+    if (player.sentOff) continue;
     const pC = pitchToCanvas(player.pos, t);
     const isHome = player.side === 'HOME';
     const isCarrier = state.ball.carrierId === player.id;
@@ -501,7 +536,6 @@ export function renderPitch(
       ctx.restore();
     }
 
-    // Arco de compreensão
     if (isHome && !isGK && (player.learnedInstructions.length > 0 || player.situationalRules.length > 0)) {
       const topDrag = player.learnedInstructions[0];
       const topRule = player.situationalRules[0];
@@ -581,7 +615,7 @@ export function renderPitch(
 
     ctx.fillStyle = '#06140E';
     if (!isHome && !isGK) ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 ${Math.round(btnRadius * 1.02)}px "Barlow Condensed", system-ui, sans-serif`;
+    ctx.font = `800 ${Math.round(btnRadius * 0.98)}px "Barlow Condensed", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(player.number), pC.x, pC.y + 0.6);
@@ -599,23 +633,37 @@ export function renderPitch(
       ctx.restore();
     }
 
+    // Ícone de cartão amarelo no canto inferior esquerdo do botão
+    if (player.yellowCards === 1) {
+      ctx.save();
+      ctx.fillStyle = '#FACC15';
+      ctx.strokeStyle = '#422006';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.roundRect(pC.x - btnRadius * 1.15, pC.y + btnRadius * 0.25, 5.5, 7.5, 1);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (opts.interactionMode === 'FORMATION' && isHome) {
       const roleBg =
         opts.formationDragNum === player.number
           ? 'rgba(120, 53, 15, 0.96)'
-          : 'rgba(6, 78, 59, 0.9)';
+          : 'rgba(6, 78, 59, 0.92)';
       const roleText =
         opts.formationDragNum === player.number ? '#FDE68A' : '#D1FAE5';
-      const roleLabel =
-        opts.formationDragNum === player.number
+      const label = opts.showShortNames
+        ? `${player.shortName} · ${player.role} (${player.overall})`
+        : opts.formationDragNum === player.number
           ? `#${player.number} · ${player.role}`
           : player.role;
-      drawPillLabel(ctx, roleLabel, pC.x, pC.y + btnRadius + 9, roleBg, roleText, 'rgba(52, 211, 153, 0.35)');
+      drawPillLabel(ctx, label, pC.x, pC.y + btnRadius + 9.5, roleBg, roleText, 'rgba(52, 211, 153, 0.35)', { width: canvasW, height: canvasH });
     } else if (opts.showTacticalIQ && isHome && !isGK) {
       const iq = player.attributes.tacticalIQ;
       const iqBg = iq >= 80 ? 'rgba(6, 78, 59, 0.92)' : iq >= 50 ? 'rgba(120, 53, 15, 0.92)' : 'rgba(127, 29, 29, 0.92)';
       const iqText = iq >= 80 ? '#A7F3D0' : iq >= 50 ? '#FDE68A' : '#FECACA';
-      drawPillLabel(ctx, `QI ${iq}`, pC.x, pC.y + btnRadius + 9, iqBg, iqText);
+      drawPillLabel(ctx, `QI ${iq}`, pC.x, pC.y + btnRadius + 9, iqBg, iqText, undefined, { width: canvasW, height: canvasH });
     }
 
     if (opts.interactionMode === 'TACTICS' && isHome && player.activeRuleHint) {
@@ -626,7 +674,8 @@ export function renderPitch(
         pC.y - btnRadius - 10,
         'rgba(8, 47, 73, 0.92)',
         '#BAE6FD',
-        'rgba(56, 189, 248, 0.5)'
+        'rgba(56, 189, 248, 0.5)',
+        { width: canvasW, height: canvasH }
       );
     }
 
@@ -659,7 +708,7 @@ export function renderPitch(
     }
   }
 
-  // 4) Bola proporcional (~9px diâmetro)
+  // 4) Bola
   const ballC = pitchToCanvas(state.ball.pos, t);
   const ballR = Math.max(3.8, Math.min(5.8, BALL_RADIUS * t.unitScale * 0.95));
   ctx.save();

@@ -68,19 +68,19 @@ export const TEAM_ORDER_CATALOG: Record<TeamOrderId, TeamOrderDefinition> = {
   },
   COMPACT_CENTER: {
     id: 'COMPACT_CENTER',
-    label: 'Fechar o Meio',
-    shortLabel: 'Meio fechado',
+    label: 'Jogar por Dentro',
+    shortLabel: 'Por dentro',
     group: 'WIDTH',
-    description: 'Compacta laterais e meias para travar o corredor central.',
-    voiceExample: '"Fecha o meio!"',
+    description: 'Compacta o time e prioriza tabelas pelo corredor central.',
+    voiceExample: '"Joga por dentro!"',
   },
   WIDE_PLAY: {
     id: 'WIDE_PLAY',
-    label: 'Jogar Aberto',
-    shortLabel: 'Aberto',
+    label: 'Jogar por Fora',
+    shortLabel: 'Por fora',
     group: 'WIDTH',
-    description: 'Abre pontas e alas junto às linhas laterais.',
-    voiceExample: '"Joga aberto pelas pontas!"',
+    description: 'Abre pontas/alas, busca viradas e cruza da linha de fundo.',
+    voiceExample: '"Joga por fora!"',
   },
   POSSESSION_SHORT: {
     id: 'POSSESSION_SHORT',
@@ -111,12 +111,12 @@ export const TEAM_ORDER_LIST: TeamOrderDefinition[] = [
   TEAM_ORDER_CATALOG.FAST_COUNTER,
 ];
 
-export type ParsedTeamOrderResult =
-  | { type: 'SET'; orderId: TeamOrderId }
+export type ParsedMultiTeamOrderResult =
+  | { type: 'SET'; orderIds: TeamOrderId[] }
   | { type: 'CLEAR_ALL' }
   | null;
 
-export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
+export function parseMultiTeamOrdersFromText(rawText: string): ParsedMultiTeamOrderResult {
   const norm = normalizeText(rawText);
   if (norm.length < 3) return null;
 
@@ -137,6 +137,15 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
     return { type: 'CLEAR_ALL' };
   }
 
+  const found: TeamOrderId[] = [];
+  const pushOrder = (id: TeamOrderId) => {
+    const group = TEAM_ORDER_CATALOG[id].group;
+    // Remove ordem anterior do mesmo grupo se houver conflito na mesma frase
+    const existingIdx = found.findIndex((f) => TEAM_ORDER_CATALOG[f].group === group);
+    if (existingIdx >= 0) found.splice(existingIdx, 1);
+    found.push(id);
+  };
+
   if (
     has(
       'pressao alta',
@@ -149,7 +158,7 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'marca alto'
     )
   ) {
-    return { type: 'SET', orderId: 'HIGH_PRESS' };
+    pushOrder('HIGH_PRESS');
   }
 
   if (
@@ -163,7 +172,7 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'time recuado'
     )
   ) {
-    return { type: 'SET', orderId: 'LOW_BLOCK' };
+    pushOrder('LOW_BLOCK');
   }
 
   if (
@@ -177,7 +186,7 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'manda todo mundo subir'
     )
   ) {
-    return { type: 'SET', orderId: 'ALL_OUT_ATTACK' };
+    pushOrder('ALL_OUT_ATTACK');
   }
 
   if (
@@ -191,7 +200,7 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'so defender'
     )
   ) {
-    return { type: 'SET', orderId: 'PROTECT_BOX' };
+    pushOrder('PROTECT_BOX');
   }
 
   if (
@@ -201,24 +210,34 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'compactar',
       'fecha por dentro',
       'trava o meio',
-      'afunila'
+      'afunila',
+      'joga por dentro',
+      'jogar por dentro',
+      'por dentro',
+      'pelo meio'
     )
   ) {
-    return { type: 'SET', orderId: 'COMPACT_CENTER' };
+    pushOrder('COMPACT_CENTER');
   }
 
   if (
     has(
       'joga aberto',
+      'jogar aberto',
+      'joga por fora',
+      'jogar por fora',
+      'por fora',
       'abre o jogo',
       'pelas pontas',
+      'pelas laterais',
+      'pelos lados',
       'usa os lados',
       'alarga o campo',
       'abre o time',
       'estica o campo'
     )
   ) {
-    return { type: 'SET', orderId: 'WIDE_PLAY' };
+    pushOrder('WIDE_PLAY');
   }
 
   if (
@@ -233,7 +252,7 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'calma com a bola'
     )
   ) {
-    return { type: 'SET', orderId: 'POSSESSION_SHORT' };
+    pushOrder('POSSESSION_SHORT');
   }
 
   if (
@@ -247,7 +266,39 @@ export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
       'velocidade no ataque'
     )
   ) {
-    return { type: 'SET', orderId: 'FAST_COUNTER' };
+    pushOrder('FAST_COUNTER');
+  }
+
+  if (found.length === 0) return null;
+  return { type: 'SET', orderIds: found };
+}
+
+export type ParsedTeamOrderResult =
+  | { type: 'SET'; orderId: TeamOrderId }
+  | { type: 'CLEAR_ALL' }
+  | null;
+
+export function parseTeamOrderFromText(rawText: string): ParsedTeamOrderResult {
+  const multi = parseMultiTeamOrdersFromText(rawText);
+  if (!multi) return null;
+  if (multi.type === 'CLEAR_ALL') return multi;
+  return { type: 'SET', orderId: multi.orderIds[0] };
+}
+
+export function parseVoiceConfirmation(rawText: string): 'CONFIRM' | 'CANCEL' | null {
+  const norm = normalizeText(rawText);
+  if (!norm) return null;
+  const words = norm.split(' ');
+  if (words.length > 5) return null;
+
+  const cancelTerms = ['nao', 'cancela', 'cancelar', 'errado', 'errou', 'deixa', 'esquece', 'negativo'];
+  if (cancelTerms.some((t) => norm === t || words.includes(t))) {
+    return 'CANCEL';
+  }
+
+  const confirmTerms = ['sim', 'isso', 'confirma', 'confirmar', 'manda', 'pode', 'beleza', 'exato', 'fechado', 'ok', 'bora', 'vai'];
+  if (confirmTerms.some((t) => norm === t || words.includes(t))) {
+    return 'CONFIRM';
   }
 
   return null;
@@ -264,13 +315,18 @@ const WORD_SUBJECTS: Record<string, number> = {
   nove: 9,
   dez: 10,
   onze: 11,
+  doze: 12,
+  catorze: 14,
+  quatorze: 14,
+  quinze: 15,
+  dezessete: 17,
+  dezenove: 19,
 };
 
 function findLeadingPlayerSubject(
   norm: string,
   players: SandboxPlayer[]
 ): number | null {
-  // Evita confundir expressões coletivas com um jogador específico
   if (
     norm.includes('todo mundo') ||
     norm.includes('time todo') ||
@@ -279,14 +335,14 @@ function findLeadingPlayerSubject(
     return null;
   }
 
-  // Ex.: "onze faz o facao", "camisa 9 se o 10...", "#11 infiltra"
   const leadingMatch = norm.match(
-    /^(?:ei |eh |oi |fala |vai )?(?:camisa |numero |#|o |a )?(10|11|[2-9]|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze)\b/
+    /^(?:ei |eh |oi |fala |vai )?(?:camisa |numero |#|o |a )?(\d{1,2}|dois|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|catorze|quatorze|quinze|dezessete|dezenove)\b/
   );
   if (leadingMatch) {
     const raw = leadingMatch[1];
     const num = /^\d+$/.test(raw) ? Number(raw) : WORD_SUBJECTS[raw];
-    if (num >= 2 && num <= 11) return num;
+    const activePlayer = players.find((p) => p.side === 'HOME' && p.number === num && p.role !== 'GK' && !p.sentOff);
+    if (activePlayer) return activePlayer.number;
   }
 
   const rolePrefixes: Array<[string, string[]]> = [
@@ -304,8 +360,8 @@ function findLeadingPlayerSubject(
   ];
   for (const [phrase, roles] of rolePrefixes) {
     if (norm.startsWith(phrase) || norm.includes(`ei ${phrase}`)) {
-      const found = players.find((p) => p.side === 'HOME' && roles.includes(p.role));
-      if (found && found.number !== 1) return found.number;
+      const found = players.find((p) => p.side === 'HOME' && roles.includes(p.role) && p.role !== 'GK' && !p.sentOff);
+      if (found) return found.number;
     }
   }
 
@@ -313,16 +369,11 @@ function findLeadingPlayerSubject(
 }
 
 export type LiveVoiceDispatchResult =
-  | { kind: 'TEAM_ORDER'; orderId: TeamOrderId; label: string }
+  | { kind: 'TEAM_ORDERS'; orderIds: TeamOrderId[]; labels: string[] }
   | { kind: 'CLEAR_TEAM_ORDERS' }
   | { kind: 'PLAYER_RULE'; playerNumber: number; preview: ParsedRulePreview }
   | { kind: 'UNRECOGNIZED'; rawText: string };
 
-/**
- * Roteia uma frase falada no microfone contínuo global para:
- * - Ordem individual (quando começa/dirige-se a um jogador #2..#11)
- * - Ordem coletiva do time todo
- */
 export function parseLiveVoiceCommand(
   rawText: string,
   state: SandboxMatchState
@@ -338,13 +389,13 @@ export function parseLiveVoiceCommand(
     }
   }
 
-  const teamCmd = parseTeamOrderFromText(rawText);
+  const teamCmd = parseMultiTeamOrdersFromText(rawText);
   if (teamCmd) {
     if (teamCmd.type === 'CLEAR_ALL') return { kind: 'CLEAR_TEAM_ORDERS' };
     return {
-      kind: 'TEAM_ORDER',
-      orderId: teamCmd.orderId,
-      label: TEAM_ORDER_CATALOG[teamCmd.orderId].label,
+      kind: 'TEAM_ORDERS',
+      orderIds: teamCmd.orderIds,
+      labels: teamCmd.orderIds.map((id) => TEAM_ORDER_CATALOG[id].label),
     };
   }
 
@@ -383,7 +434,7 @@ export function applyTeamOrder(
   }
 
   const players = state.players.map((p) => {
-    if (p.side !== 'HOME' || p.number === 1) return p;
+    if (p.side !== 'HOME' || p.role === 'GK' || p.sentOff) return p;
     const obeysFully = p.attributes.tacticalIQ >= 50 || newReps >= 2;
     return {
       ...p,

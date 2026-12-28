@@ -33,7 +33,7 @@ export const SITUATION_LABELS: Record<TacticalSituationTag, string> = {
 export function countHomeDefendersBetweenBallAndGoal(state: SandboxMatchState): number {
   let count = 0;
   for (const p of state.players) {
-    if (p.side !== 'HOME' || p.number === 1) continue;
+    if (p.side !== 'HOME' || p.role === 'GK' || p.sentOff) continue;
     if (p.pos.x < state.ball.pos.x + 4 && Math.abs(p.pos.y - state.ball.pos.y) < 19) {
       count += 1;
     }
